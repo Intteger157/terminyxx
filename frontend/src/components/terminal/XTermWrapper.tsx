@@ -3,7 +3,7 @@ import { Terminal } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
 import { WebLinksAddon } from '@xterm/addon-web-links';
 import '@xterm/xterm/css/xterm.css';
-import { ClipboardPaste, Copy, Eraser, TextSelect } from 'lucide-react';
+import { ClipboardPaste, Copy, Eraser, MouseOff, TextSelect } from 'lucide-react';
 import { useContextMenu } from '../ui/ContextMenu';
 import type { MenuEntry } from '../ui/ContextMenu';
 import { EventsOn } from '../../../wailsjs/runtime/runtime';
@@ -169,7 +169,9 @@ export function XTermWrapper({ connectionId, visible, focused, connected, menuEx
     });
 
     term.onData((data) => {
-      for (const id of inputTargets(connectionId)) SSHWriteInput(id, data).catch(() => {});
+      // Mouse coordinates belong to this pane, even when typing is broadcast.
+      const targets = SGR_MOUSE_REPORT.test(data) ? [connectionId] : inputTargets(connectionId);
+      for (const id of targets) SSHWriteInput(id, data).catch(() => {});
     });
 
     const copy = () => {
@@ -278,21 +280,33 @@ export function XTermWrapper({ connectionId, visible, focused, connected, menuEx
     } catch {
       // container may be hidden; default size is fine
     }
-    if (droppedOnce.current) {
-      droppedOnce.current = false;
-      highlighterRef.current?.reset();
-      term.write('\r\n\x1b[2m── reconnected ──\x1b[0m\r\n');
+    const startShell = () => {
+      startedOnce.current = true;
+      SSHStartShell(connectionId, term.cols, term.rows)
+        .then(() => {
+          // Resizes sent while the shell was starting were dropped (no PTY
+          // yet); give the new PTY the terminal's current size.
+          if (termRef.current === term) SSHResizePTY(connectionId, term.cols, term.rows).catch(() => {});
+        })
+        .catch((err) => {
+          term.write(`\r\n\x1b[31mFailed to start shell: ${err}\x1b[0m\r\n`);
+        });
+    };
+    if (!droppedOnce.current) {
+      startShell();
+      return;
     }
-    startedOnce.current = true;
-    SSHStartShell(connectionId, term.cols, term.rows)
-      .then(() => {
-        // Resizes sent while the shell was starting were dropped (no PTY
-        // yet); give the new PTY the terminal's current size.
-        if (termRef.current === term) SSHResizePTY(connectionId, term.cols, term.rows).catch(() => {});
-      })
-      .catch((err) => {
-        term.write(`\r\n\x1b[31mFailed to start shell: ${err}\x1b[0m\r\n`);
-      });
+
+    // The old application may have lost its connection before turning off
+    // tracking. Apply the reset in output order and keep the scrollback.
+    highlighterRef.current?.reset();
+    let cancelled = false;
+    term.write(`${RESET_MOUSE_TRACKING}\r\n\x1b[2m── reconnected ──\x1b[0m\r\n`, () => {
+      if (cancelled) return;
+      droppedOnce.current = false;
+      startShell();
+    });
+    return () => { cancelled = true; };
   }, [connected, connectionId]);
 
   // The host's theme can change while it is open (edited in the host dialog).
@@ -328,7 +342,14 @@ export function XTermWrapper({ connectionId, visible, focused, connected, menuEx
     const api = copyPasteRef.current;
     if (!api) return;
     const { term } = api;
-    if (getSettings().terminal.rightClick === 'paste' && !e.shiftKey) {
+    const trackingMouse = term.modes.mouseTrackingMode !== 'none';
+    if (trackingMouse && e.button === 2 && !e.shiftKey) {
+      // xterm already reported the button press to the remote application.
+      e.preventDefault();
+      e.stopPropagation();
+      return;
+    }
+    if (!trackingMouse && getSettings().terminal.rightClick === 'paste' && !e.shiftKey) {
       // PuTTY-style: right-click pastes (copies first if there is a selection).
       e.preventDefault();
       if (!api.copy()) api.paste();
@@ -341,12 +362,27 @@ export function XTermWrapper({ connectionId, visible, focused, connected, menuEx
       { type: 'separator' },
       { label: 'Select all', icon: <TextSelect size={13} />, onSelect: () => { term.selectAll(); term.focus(); } },
       { label: 'Clear screen', icon: <Eraser size={13} />, onSelect: () => { term.clear(); term.focus(); } },
+      ...(trackingMouse ? [{
+        label: 'Reset mouse tracking',
+        icon: <MouseOff size={13} />,
+        onSelect: () => { term.write(RESET_MOUSE_TRACKING); term.focus(); },
+      }] : []),
       ...(menuExtras?.length ? [{ type: 'separator' } as MenuEntry, ...menuExtras] : []),
     ]);
   };
 
-  return <div ref={containerRef} onContextMenu={onContextMenu} className={`relative h-full w-full ${visible ? 'block' : 'hidden'}`} />;
+  const onMouseDownCapture = (e: React.MouseEvent) => {
+    // Reserve Shift+right-click for the local menu on every platform.
+    const term = termRef.current;
+    if (e.button === 2 && e.shiftKey && term && term.modes.mouseTrackingMode !== 'none') e.stopPropagation();
+  };
+
+  return <div ref={containerRef} onMouseDownCapture={onMouseDownCapture} onContextMenu={onContextMenu} className={`relative h-full w-full ${visible ? 'block' : 'hidden'}`} />;
 }
+
+// Reset mouse reporting protocols and the SGR cell/pixel encodings.
+const RESET_MOUSE_TRACKING = '\x1b[?9;1000;1002;1003;1006;1016l';
+const SGR_MOUSE_REPORT = /^\x1b\[<\d+;\d+;\d+[Mm]$/;
 
 const modKeyLabel = /Mac/i.test(navigator.platform) ? '⌘' : 'Ctrl';
 
