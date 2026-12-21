@@ -376,6 +376,7 @@ export namespace connection {
 	    bindPort: number;
 	    destHost: string;
 	    destPort: number;
+	    allowNetwork: boolean;
 	    listenAddr: string;
 	    active: number;
 	    total: number;
@@ -392,6 +393,7 @@ export namespace connection {
 	        this.bindPort = source["bindPort"];
 	        this.destHost = source["destHost"];
 	        this.destPort = source["destPort"];
+	        this.allowNetwork = source["allowNetwork"];
 	        this.listenAddr = source["listenAddr"];
 	        this.active = source["active"];
 	        this.total = source["total"];
@@ -404,6 +406,7 @@ export namespace connection {
 	    bindPort: number;
 	    destHost: string;
 	    destPort: number;
+	    allowNetwork: boolean;
 	
 	    static createFrom(source: any = {}) {
 	        return new TunnelSpec(source);
@@ -417,6 +420,7 @@ export namespace connection {
 	        this.bindPort = source["bindPort"];
 	        this.destHost = source["destHost"];
 	        this.destPort = source["destPort"];
+	        this.allowNetwork = source["allowNetwork"];
 	    }
 	}
 
@@ -1261,6 +1265,22 @@ export namespace store {
 	        this.noAddress = source["noAddress"];
 	    }
 	}
+	export class LegacyPasswordStatus {
+	    pending: number;
+	    issue: string;
+	    cleanupPending: boolean;
+	
+	    static createFrom(source: any = {}) {
+	        return new LegacyPasswordStatus(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.pending = source["pending"];
+	        this.issue = source["issue"];
+	        this.cleanupPending = source["cleanupPending"];
+	    }
+	}
 	export class ProxySettings {
 	    type: string;
 	    host: string;
@@ -1295,6 +1315,7 @@ export namespace store {
 	    destHost: string;
 	    destPort: number;
 	    autoStart: boolean;
+	    allowNetwork: boolean;
 	
 	    static createFrom(source: any = {}) {
 	        return new Tunnel(source);
@@ -1309,6 +1330,7 @@ export namespace store {
 	        this.destHost = source["destHost"];
 	        this.destPort = source["destPort"];
 	        this.autoStart = source["autoStart"];
+	        this.allowNetwork = source["allowNetwork"];
 	    }
 	}
 	export class SSHProfile {

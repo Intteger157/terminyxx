@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/http"
 	"os/exec"
+	"regexp"
 	"runtime"
 	"strconv"
 	"strings"
@@ -66,7 +67,11 @@ func dialDirect(host string, port int, user string, p ProxySpec) (net.Conn, erro
 		_ = conn.SetDeadline(time.Time{})
 		return conn, nil
 	case ProxyCommand:
-		conn, err := dialCommand(expandProxyCommand(p.Command, host, port, user))
+		line, err := expandProxyCommand(p.Command, host, port, user)
+		if err != nil {
+			return nil, err
+		}
+		conn, err := dialCommand(line)
 		if err != nil {
 			return nil, err
 		}
@@ -227,8 +232,14 @@ func (b *byteReader) Read(p []byte) (int, error) {
 	return b.r.Read(p[:1])
 }
 
-// expandProxyCommand replaces %h, %p, %r and %% like OpenSSH.
-func expandProxyCommand(cmd, host string, port int, user string) string {
+var (
+	proxyCommandHost = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_.-]{0,252}$`)
+	proxyCommandUser = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_.@-]{0,254}$`)
+)
+
+// expandProxyCommand validates data interpolated into a trusted shell template.
+// The allowlists work independently of how the template quotes a placeholder.
+func expandProxyCommand(cmd, host string, port int, user string) (string, error) {
 	var b strings.Builder
 	for i := 0; i < len(cmd); i++ {
 		if cmd[i] != '%' || i+1 == len(cmd) {
@@ -238,10 +249,19 @@ func expandProxyCommand(cmd, host string, port int, user string) string {
 		i++
 		switch cmd[i] {
 		case 'h':
+			if net.ParseIP(host) == nil && !proxyCommandHost.MatchString(host) {
+				return "", errors.New("ProxyCommand %h needs a DNS name or IP address")
+			}
 			b.WriteString(host)
 		case 'p':
+			if port < 1 || port > 65535 {
+				return "", errors.New("ProxyCommand %p needs a valid port")
+			}
 			b.WriteString(strconv.Itoa(port))
 		case 'r':
+			if !proxyCommandUser.MatchString(user) {
+				return "", errors.New("ProxyCommand %r needs a user name containing only letters, digits, dots, underscores, hyphens or @")
+			}
 			b.WriteString(user)
 		case '%':
 			b.WriteByte('%')
@@ -250,7 +270,7 @@ func expandProxyCommand(cmd, host string, port int, user string) string {
 			b.WriteByte(cmd[i])
 		}
 	}
-	return b.String()
+	return b.String(), nil
 }
 
 // shellCommand runs a command line through the OS shell; replaced in tests.

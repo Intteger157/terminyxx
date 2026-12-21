@@ -22,8 +22,10 @@ import (
 )
 
 const (
-	ticketTTL   = time.Minute
-	dialTimeout = 15 * time.Second
+	ticketTTL         = time.Minute
+	dialTimeout       = 15 * time.Second
+	maxHandshakes     = 16
+	maxConnectRequest = 64 << 10
 	// maxMessage bounds one WebSocket message from the client.
 	maxMessage = 16 << 20
 )
@@ -32,7 +34,10 @@ const (
 // a single-use ticket issued by the app for one tab and one destination, so
 // nothing else on the machine can use it as an open relay.
 type Gateway struct {
-	trust *TrustStore
+	trust      *TrustStore
+	upgrader   websocket.Upgrader
+	origins    map[string]bool
+	handshakes chan struct{}
 
 	mu       sync.Mutex
 	ln       net.Listener
@@ -48,10 +53,11 @@ type Gateway struct {
 }
 
 type ticket struct {
-	attempt *Attempt
-	host    string
-	port    int
-	expires time.Time
+	attempt   *Attempt
+	host      string
+	port      int
+	expires   time.Time
+	proxyAuth string
 }
 
 // Attempt identifies a connection from its certificate probe through relay.
@@ -133,8 +139,25 @@ func (l *liveSession) close() {
 	}
 }
 
-func New(trust *TrustStore) *Gateway {
-	return &Gateway{trust: trust, attempts: map[string]*Attempt{}, tickets: map[string]*ticket{}, live: map[string]*liveSession{}, errs: map[string]string{}}
+func New(trust *TrustStore, origins ...string) *Gateway {
+	g := &Gateway{
+		trust: trust, origins: map[string]bool{}, handshakes: make(chan struct{}, maxHandshakes),
+		attempts: map[string]*Attempt{}, tickets: map[string]*ticket{}, live: map[string]*liveSession{}, errs: map[string]string{},
+	}
+	for _, origin := range origins {
+		g.origins[origin] = true
+	}
+	g.upgrader = websocket.Upgrader{
+		ReadBufferSize: 64 << 10, WriteBufferSize: 64 << 10,
+		HandshakeTimeout: 5 * time.Second, CheckOrigin: g.allowedOrigin,
+	}
+	return g
+}
+
+func (g *Gateway) allowedOrigin(r *http.Request) bool {
+	origins := r.Header.Values("Origin")
+	// Non-browser clients also need an issued ticket before we upgrade.
+	return len(origins) == 0 || (len(origins) == 1 && g.origins[origins[0]])
 }
 
 func (g *Gateway) Trust() *TrustStore { return g.trust }
@@ -152,7 +175,7 @@ func (g *Gateway) ensureListening() (string, error) {
 	mux.HandleFunc("/rdp", g.serveWS)
 	mux.HandleFunc("/channel", g.serveChannel)
 	g.ln = ln
-	g.srv = &http.Server{Handler: mux, ReadHeaderTimeout: 10 * time.Second}
+	g.srv = &http.Server{Handler: mux, ReadHeaderTimeout: 5 * time.Second, MaxHeaderBytes: 8 << 10}
 	go func() { _ = g.srv.Serve(ln) }()
 	return ln.Addr().String(), nil
 }
@@ -203,38 +226,37 @@ func (a *Attempt) Issue(host string, port int) (url, token string, err error) {
 	if err != nil {
 		return "", "", err
 	}
-	buf := make([]byte, 32)
+	buf := make([]byte, 64)
 	if _, err := rand.Read(buf); err != nil {
 		return "", "", err
 	}
-	token = hex.EncodeToString(buf)
+	upgradeTicket := hex.EncodeToString(buf[:32])
+	token = hex.EncodeToString(buf[32:])
 	now := time.Now()
 	for k, t := range g.tickets {
 		if now.After(t.expires) || t.attempt == a {
 			delete(g.tickets, k)
 		}
 	}
-	g.tickets[token] = &ticket{attempt: a, host: host, port: port, expires: now.Add(ticketTTL)}
+	g.tickets[upgradeTicket] = &ticket{attempt: a, host: host, port: port, expires: now.Add(ticketTTL), proxyAuth: token}
 	a.relayIssued = true
 	delete(g.errs, a.id)
-	return "ws://" + addr + "/rdp", token, nil
+	return "ws://" + addr + "/rdp?t=" + upgradeTicket, token, nil
 }
 
-func (g *Gateway) take(token string, ws *websocket.Conn) (*ticket, *liveSession) {
+func (g *Gateway) take(token string) *ticket {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	for k, t := range g.tickets {
 		if subtle.ConstantTimeCompare([]byte(k), []byte(token)) == 1 {
 			delete(g.tickets, k)
 			if time.Now().After(t.expires) || t.attempt.ctx.Err() != nil || g.live[t.attempt.id] != nil {
-				return nil, nil
+				return nil
 			}
-			l := &liveSession{ws: ws}
-			g.live[t.attempt.id] = l
-			return t, l
+			return t
 		}
 	}
-	return nil, nil
+	return nil
 }
 
 // LastError returns why the most recent session of tabID failed on the
@@ -380,64 +402,103 @@ type tlsError struct{ err error }
 func (e *tlsError) Error() string { return "TLS handshake failed: " + e.err.Error() }
 func (e *tlsError) Unwrap() error { return e.err }
 
-var upgrader = websocket.Upgrader{
-	ReadBufferSize:   64 << 10,
-	WriteBufferSize:  64 << 10,
-	HandshakeTimeout: 5 * time.Second,
-	// The single-use ticket authorizes the session; the page origin differs
-	// between platforms and wails dev.
-	CheckOrigin: func(*http.Request) bool { return true },
-}
-
 func (g *Gateway) serveWS(w http.ResponseWriter, r *http.Request) {
-	ws, err := upgrader.Upgrade(w, r, nil)
+	if !g.allowedOrigin(r) {
+		http.Error(w, "untrusted origin", http.StatusForbidden)
+		return
+	}
+	if !websocket.IsWebSocketUpgrade(r) {
+		http.Error(w, "WebSocket upgrade required", http.StatusBadRequest)
+		return
+	}
+	select {
+	case g.handshakes <- struct{}{}:
+	default:
+		http.Error(w, "too many RDP handshakes", http.StatusServiceUnavailable)
+		return
+	}
+	token := r.URL.Query().Get("t")
+	t := g.take(token)
+	if t == nil {
+		<-g.handshakes
+		http.Error(w, "invalid ticket", http.StatusUnauthorized)
+		return
+	}
+	ws, req := g.readHandshake(w, r, t.attempt, t.proxyAuth)
+	<-g.handshakes
+	if ws == nil {
+		return
+	}
+	defer ws.Close()
+	a := t.attempt
+	l := &liveSession{ws: ws}
+	g.mu.Lock()
+	err := a.ctx.Err()
+	if err == nil {
+		g.live[a.id] = l
+	}
+	g.mu.Unlock()
 	if err != nil {
 		return
 	}
-	ws.SetReadLimit(maxMessage)
-	if err := g.session(ws); err != nil && !errors.Is(err, context.Canceled) {
+	if err := g.session(ws, t, l, req); err != nil && !errors.Is(err, context.Canceled) {
 		log.Printf("rdpgw: %v", err)
 	}
 }
 
-func (g *Gateway) session(ws *websocket.Conn) error {
-	defer ws.Close()
-	_ = ws.SetReadDeadline(time.Now().Add(30 * time.Second))
+func (g *Gateway) readHandshake(w http.ResponseWriter, r *http.Request, a *Attempt, token string) (*websocket.Conn, *pdu) {
+	ws, err := g.upgrader.Upgrade(w, r, nil)
+	if err != nil {
+		return nil, nil
+	}
+	stop := context.AfterFunc(a.ctx, func() { _ = ws.Close() })
+	defer stop()
+	req, err := readConnectionRequest(ws)
+	if err != nil {
+		a.setErr(errors.New("invalid or incomplete RDP connection request"))
+		_ = ws.Close()
+		return nil, nil
+	}
+	if subtle.ConstantTimeCompare([]byte(token), []byte(req.ProxyAuth)) != 1 {
+		a.setErr(errors.New("invalid RDP connection ticket"))
+		_ = ws.Close()
+		return nil, nil
+	}
+	return ws, req
+}
+
+func readConnectionRequest(ws *websocket.Conn) (*pdu, error) {
+	_ = ws.SetReadDeadline(time.Now().Add(10 * time.Second))
+	ws.SetReadLimit(maxConnectRequest)
 	var buf []byte
 	for {
 		mt, data, err := ws.ReadMessage()
 		if err != nil {
-			return err
+			return nil, err
 		}
 		if mt != websocket.BinaryMessage {
-			return errors.New("unexpected text message")
+			return nil, errors.New("unexpected text message")
+		}
+		if len(data) > maxConnectRequest-len(buf) {
+			return nil, errors.New("RDCleanPath request too large")
 		}
 		buf = append(buf, data...)
 		n, err := derLength(buf)
 		if err != nil {
-			return err
+			return nil, err
 		}
-		if n > maxMessage {
-			return errors.New("RDCleanPath request too large")
+		if n > maxConnectRequest {
+			return nil, errors.New("RDCleanPath request too large")
 		}
 		if n > 0 && len(buf) >= n {
-			if len(buf) > n {
-				return errors.New("data after the RDCleanPath request")
-			}
-			break
+			return decodePDU(buf)
 		}
 	}
-	_ = ws.SetReadDeadline(time.Time{})
+}
 
-	req, err := decodePDU(buf)
-	if err != nil {
-		return err
-	}
-	t, l := g.take(req.ProxyAuth, ws)
-	if t == nil {
-		_ = ws.WriteMessage(websocket.BinaryMessage, encodeError(pduError{Code: errGeneral, HTTPStatus: 401}))
-		return errors.New("invalid or expired ticket")
-	}
+func (g *Gateway) session(ws *websocket.Conn, t *ticket, l *liveSession, req *pdu) error {
+	_ = ws.SetReadDeadline(time.Time{})
+	ws.SetReadLimit(maxMessage)
 	a := t.attempt
 	defer func() {
 		g.mu.Lock()

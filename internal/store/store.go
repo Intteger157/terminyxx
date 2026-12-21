@@ -86,13 +86,14 @@ type HostOptions struct {
 
 // Tunnel is a saved port forward (same shape as connection.TunnelSpec).
 type Tunnel struct {
-	ID        string `json:"id"`
-	Kind      string `json:"kind"`
-	BindHost  string `json:"bindHost"`
-	BindPort  int    `json:"bindPort"`
-	DestHost  string `json:"destHost"`
-	DestPort  int    `json:"destPort"`
-	AutoStart bool   `json:"autoStart"`
+	ID           string `json:"id"`
+	Kind         string `json:"kind"`
+	BindHost     string `json:"bindHost"`
+	BindPort     int    `json:"bindPort"`
+	DestHost     string `json:"destHost"`
+	DestPort     int    `json:"destPort"`
+	AutoStart    bool   `json:"autoStart"`
+	AllowNetwork bool   `json:"allowNetwork"`
 }
 
 type Folder struct {
@@ -107,7 +108,9 @@ type Store struct {
 	db      *sql.DB
 	secrets Secrets
 	// Serializes profile writes with sync conflict checks and password migration.
-	profileMu sync.Mutex
+	profileMu            sync.Mutex
+	legacyPasswordIssue  string
+	legacyCleanupPending bool
 }
 
 // New opens the app database in the user's config directory.
@@ -149,6 +152,12 @@ func Open(path string, secrets Secrets) (*Store, error) {
 	}
 	db.SetMaxOpenConns(1) // SQLite: serialize writes, avoid SQLITE_BUSY
 	s := &Store{db: db, secrets: secrets}
+	// Legacy password fields can also be cleared when a profile is edited
+	// or deleted, even if the keychain is unavailable for migration.
+	if _, err := db.Exec("PRAGMA secure_delete=ON"); err != nil {
+		_ = db.Close()
+		return nil, err
+	}
 	if err := s.migrate(); err != nil {
 		_ = db.Close()
 		return nil, err
@@ -475,6 +484,45 @@ func (s *Store) SaveSSHProfile(p SSHProfile) error {
 	return s.saveSSHProfile(p)
 }
 
+// AddSSHTunnel appends a tunnel without rewriting the profile or its credentials.
+func (s *Store) AddSSHTunnel(profileID string, tunnel Tunnel) error {
+	s.profileMu.Lock()
+	defer s.profileMu.Unlock()
+
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+
+	var raw string
+	if err := tx.QueryRow("SELECT tunnels FROM ssh_profiles WHERE id = ?", profileID).Scan(&raw); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return errors.New("the saved SSH profile no longer exists")
+		}
+		return err
+	}
+	var tunnels []Tunnel
+	if raw != "" {
+		if err := json.Unmarshal([]byte(raw), &tunnels); err != nil {
+			return fmt.Errorf("read saved tunnels: %w", err)
+		}
+	}
+	for _, saved := range tunnels {
+		if saved.ID == tunnel.ID {
+			return nil
+		}
+	}
+	encoded, err := json.Marshal(append(tunnels, tunnel))
+	if err != nil {
+		return err
+	}
+	if _, err := tx.Exec("UPDATE ssh_profiles SET tunnels = ? WHERE id = ?", string(encoded), profileID); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
 func (s *Store) saveSSHProfile(p SSHProfile) error {
 	var exists bool
 	var sortOrder int
@@ -742,13 +790,27 @@ func (s *Store) DeleteRDPProfile(id string) error {
 	return err
 }
 
-// GetRDPProfile returns the profile with its real password filled in, for
-// launching. Never hand the result to the UI.
+// GetRDPProfile returns the profile with its real password for the built-in
+// client and encrypted export.
 func (s *Store) GetRDPProfile(id string) (rdp.RDPProfile, error) {
+	return s.getRDPProfile(id, true)
+}
+
+// GetRDPLaunchProfile reads the system client's configuration without resolving
+// the app's saved password.
+func (s *Store) GetRDPLaunchProfile(id string) (rdp.RDPProfile, error) {
+	return s.getRDPProfile(id, false)
+}
+
+func (s *Store) getRDPProfile(id string, revealPassword bool) (rdp.RDPProfile, error) {
 	p, err := scanRDP(s.db.QueryRow(`SELECT `+rdpColumns+` FROM rdp_profiles WHERE id = ?`, id))
 	if err != nil {
 		return p, fmt.Errorf("get rdp profile: %w", err)
 	}
-	s.fillRDPPassword(&p, true)
+	if revealPassword {
+		s.fillRDPPassword(&p, true)
+	} else {
+		p.Password = ""
+	}
 	return p, nil
 }

@@ -2,34 +2,66 @@ package store
 
 import (
 	"errors"
+	"fmt"
 	"log"
 )
+
+// LegacyPasswordStatus exposes counts and sanitized error categories only.
+type LegacyPasswordStatus struct {
+	Pending        int    `json:"pending"`
+	Issue          string `json:"issue"`
+	CleanupPending bool   `json:"cleanupPending"`
+}
+
+func (s *Store) LegacyPasswordStatus() (LegacyPasswordStatus, error) {
+	s.profileMu.Lock()
+	defer s.profileMu.Unlock()
+
+	status := LegacyPasswordStatus{Issue: s.legacyPasswordIssue, CleanupPending: s.legacyCleanupPending}
+	err := s.db.QueryRow(`SELECT
+		(SELECT COUNT(*) FROM ssh_profiles WHERE password != '') +
+		(SELECT COUNT(*) FROM rdp_profiles WHERE password != '')`).Scan(&status.Pending)
+	return status, err
+}
 
 // MoveLegacyPasswords transfers old SSH and RDP passwords into the keychain.
 // It can be retried after unlocking the vault or restoring access to the
 // keychain. A database value is cleared only after the keychain has a value.
 func (s *Store) MoveLegacyPasswords() {
-	if s.secrets == nil {
-		return
-	}
 	s.profileMu.Lock()
 	defer s.profileMu.Unlock()
+	s.legacyPasswordIssue = ""
 
-	for _, source := range []struct {
-		table string
-		key   func(string) string
-	}{
-		{"ssh_profiles", sshSecretKey},
-		{"rdp_profiles", rdpSecretKey},
-	} {
-		if err := s.moveLegacyPasswords(source.table, source.key); err != nil && !errors.Is(err, ErrSecretLocked) {
-			log.Printf("store: migrate legacy passwords from %s: %v", source.table, err)
+	if s.secrets == nil {
+		s.legacyPasswordIssue = "secure-storage"
+	} else {
+		for _, source := range []struct {
+			table string
+			key   func(string) string
+		}{
+			{"ssh_profiles", sshSecretKey},
+			{"rdp_profiles", rdpSecretKey},
+		} {
+			err := s.moveLegacyPasswords(source.table, source.key)
+			switch {
+			case err == nil:
+			case errors.Is(err, ErrSecretLocked):
+				s.legacyPasswordIssue = "vault-locked"
+			case errors.Is(err, ErrNoSecureStorage):
+				s.legacyPasswordIssue = "secure-storage"
+			default:
+				s.legacyPasswordIssue = "database"
+			}
+			if err != nil && !errors.Is(err, ErrSecretLocked) {
+				log.Printf("store: migrate legacy passwords from %s: %v", source.table, err)
+			}
 		}
 	}
 	// Retry the checkpoint even when there are no remaining rows to move.
 	// A reader may have prevented truncation after an earlier migration.
 	var busy, total, checkpointed int
 	err := s.db.QueryRow(`PRAGMA wal_checkpoint(TRUNCATE)`).Scan(&busy, &total, &checkpointed)
+	s.legacyCleanupPending = err != nil || busy != 0
 	if err != nil {
 		log.Printf("store: checkpoint legacy password migration: %v", err)
 	} else if busy != 0 {
@@ -70,7 +102,7 @@ func (s *Store) moveLegacyPasswords(table string, secretKey func(string) string)
 		}
 		if err != nil {
 			if firstError == nil {
-				firstError = err
+				firstError = fmt.Errorf("%w: %w", ErrNoSecureStorage, err)
 			}
 			continue
 		}

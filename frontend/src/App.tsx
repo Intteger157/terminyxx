@@ -111,7 +111,7 @@ function App() {
     editSSH: (p) => openConnectDialog(null, p),
     newSSH: (folderId) => openConnectDialog(null, { folderId }),
     editRDP: (p) => openRdpDialog(p),
-    connectRDP: (p, external) => handleConnectRDP(p, external),
+    connectRDP: (p, client) => handleConnectRDP(p, client),
     newRDP: (folderId) => openRdpDialog({ folderId }),
     connectStream: (p) => openStream(p),
     editStream: (p) => setStreamDialog({ kind: p.kind, profile: p }),
@@ -761,11 +761,22 @@ function App() {
     connectTab(id, profile);
   }
 
-  /** Opens an RDP host in a tab, or in the system's client (setting or `external`). */
-  const handleConnectRDP = async (profile: RDPProfile, external = false) => {
-    if (external || !getSettings().rdp.builtin) {
+  const handleConnectRDP = async (profile: RDPProfile, client?: 'builtin' | 'system') => {
+    const builtin = getSettings().rdp.builtin;
+    if ((client ?? (builtin ? 'builtin' : 'system')) === 'system') {
+      const options = profile.options;
+      if (options?.drivesReadOnly && (options.allDrives || options.drivePaths?.length)) {
+        const proceed = await dialogs.confirm({
+          title: 'Read-only sharing requires the built-in client',
+          message: `The system RDP client will open without shared folders or drives. To share them read-only, choose ${builtin ? 'Connect' : 'Open in built-in client'} from the host menu.`,
+          confirmLabel: 'Open without shared drives',
+          focusCancel: true,
+        });
+        if (!proceed) return;
+      }
       try {
         await LaunchRDP(profile.id);
+        if (profile.hasPassword) dialogs.toast('Sign in using the system RDP client. Terminyxx passwords are used by the built-in client.', 'info');
         touchHost('rdp', profile.id);
       } catch (err) {
         dialogs.toast(`Failed to launch RDP: ${errorText(err)}`, 'error');
@@ -1171,6 +1182,8 @@ function App() {
 
       <StatusBar
         tab={activeTab}
+        savedSSHProfile={sshProfiles.find((p) => p.id === activeTab?.profile?.id)}
+        onTunnelSaved={loadProfiles}
         size={activeTab ? sizes[activeTab.id] ?? null : null}
         sftpOpen={sftpOpen}
         openTabs={tabs.length}

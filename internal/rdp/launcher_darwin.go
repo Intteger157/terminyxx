@@ -23,9 +23,8 @@ func newPlatformLauncher() Launcher {
 }
 
 // Launch opens the profile in Windows App (Microsoft Remote Desktop), or in
-// whatever app handles .rdp files when that one isn't installed. The client
-// has no way to receive a password through the file, so it is ignored here.
-func (l *platformLauncher) Launch(profile RDPProfile, _ string) error {
+// whatever app handles .rdp files when that one isn't installed.
+func (l *platformLauncher) Launch(profile RDPProfile) error {
 	filePath, err := writeTempRDP(buildRDPFile(profile, false))
 	if err != nil {
 		return fmt.Errorf("write rdp file: %w", err)

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -54,7 +55,9 @@ func NewApp() *App {
 
 func (a *App) startup(ctx context.Context) {
 	a.ctx = ctx
-	macwin.InstallFullscreenFix()
+	macwin.InstallFullscreenFix(func(fullscreen bool) {
+		runtime.EventsEmit(ctx, "window:fullscreen", fullscreen)
+	})
 
 	// Saved passwords go through the vault: sealed under the master password
 	// when one is set (see initSecurity).
@@ -83,7 +86,7 @@ func (a *App) startup(ctx context.Context) {
 	if dir, err := store.DataDir(); err == nil {
 		rdpCerts = filepath.Join(dir, "rdp_known_certs")
 	}
-	a.rdpgw = rdpgw.New(rdpgw.NewTrustStore(rdpCerts))
+	a.rdpgw = rdpgw.New(rdpgw.NewTrustStore(rdpCerts), rdpGatewayOrigins(ctx)...)
 	a.files = filesink.New()
 	a.printsDir = "prints"
 	if dir, err := store.DataDir(); err == nil {
@@ -214,6 +217,10 @@ func (a *App) prepareSSHRequest(req *connection.ConnectRequest) error {
 	req.Encoding, req.Startup, req.Proxy, req.X11 = "", "", connection.ProxySpec{}, false
 	if req.JumpFor != "" && a.data != nil {
 		if p, err := a.data.GetSSHProfile(req.JumpFor); err == nil {
+			if p.Proxy.Type == connection.ProxyCommand &&
+				(req.Host != p.Host || cmp.Or(req.Port, 22) != cmp.Or(p.Port, 22) || req.Username != p.Username) {
+				return errors.New("use the saved host, port and user to run its ProxyCommand")
+			}
 			req.Proxy = a.proxyFor(p)
 			req.X11 = p.X11Forwarding && !p.SFTPOnly
 			req.Encoding = p.Options.Encoding
@@ -301,7 +308,7 @@ func (a *App) autoStartTunnels(req connection.ConnectRequest) {
 		if !t.AutoStart {
 			continue
 		}
-		spec := connection.TunnelSpec{ID: t.ID, Kind: t.Kind, BindHost: t.BindHost, BindPort: t.BindPort, DestHost: t.DestHost, DestPort: t.DestPort}
+		spec := connection.TunnelSpec{ID: t.ID, Kind: t.Kind, BindHost: t.BindHost, BindPort: t.BindPort, DestHost: t.DestHost, DestPort: t.DestPort, AllowNetwork: t.AllowNetwork}
 		if _, err := a.connMgr.StartTunnel(req.ID, spec); err != nil {
 			log.Printf("tunnel %s: %v", t.ID, err)
 		}
@@ -549,6 +556,29 @@ func (a *App) ListTunnels(id string) ([]connection.TunnelInfo, error) {
 		return nil, err
 	}
 	return a.connMgr.ListTunnels(id)
+}
+
+// SaveSSHTunnel adds a running forward to an existing SSH profile.
+func (a *App) SaveSSHTunnel(profileID, connectionID, tunnelID string) error {
+	if err := a.guard(); err != nil {
+		return err
+	}
+	if a.data == nil || profileID == "" {
+		return errors.New("a saved SSH profile is required")
+	}
+	tunnels, err := a.connMgr.ListTunnels(connectionID)
+	if err != nil {
+		return err
+	}
+	for _, t := range tunnels {
+		if t.ID == tunnelID {
+			return a.data.AddSSHTunnel(profileID, store.Tunnel{
+				ID: t.ID, Kind: t.Kind, BindHost: t.BindHost, BindPort: t.BindPort,
+				DestHost: t.DestHost, DestPort: t.DestPort, AllowNetwork: t.AllowNetwork,
+			})
+		}
+	}
+	return errors.New("the tunnel is no longer running")
 }
 
 func (a *App) SSHDisconnect(id string) error {
@@ -813,11 +843,11 @@ func (a *App) LaunchRDP(profileID string) error {
 	if a.data == nil {
 		return nil
 	}
-	profile, err := a.data.GetRDPProfile(profileID)
+	profile, err := a.data.GetRDPLaunchProfile(profileID)
 	if err != nil {
 		return err
 	}
-	return a.rdp.Launch(profile, profile.Password)
+	return a.rdp.Launch(profile)
 }
 
 // SelectFolder opens a native folder picker (used to pick folders to share

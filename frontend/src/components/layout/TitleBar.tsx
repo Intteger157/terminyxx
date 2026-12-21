@@ -1,7 +1,7 @@
-import { useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { hostTagColor } from '../../lib/hostOptions';
 import { House, Minus, PanelLeft, Search, Settings, Square, X } from 'lucide-react';
-import { Quit, WindowMinimise, WindowToggleMaximise } from '../../../wailsjs/runtime/runtime';
+import { EventsOn, Quit, WindowIsFullscreen, WindowMinimise, WindowToggleMaximise } from '../../../wailsjs/runtime/runtime';
 import type { TerminalTab } from '../../types';
 import { hostColor, modKey } from '../../lib/hosts';
 import type { Platform } from '../../lib/hosts';
@@ -47,6 +47,24 @@ export function TitleBar({
   onSettings,
 }: TitleBarProps) {
   const mac = platform === 'darwin';
+  const [fullscreen, setFullscreen] = useState(false);
+  useEffect(() => {
+    if (!mac) return;
+    let useInitialState = true;
+    const unsubscribe = EventsOn('window:fullscreen', (full: boolean) => {
+      useInitialState = false;
+      setFullscreen(full);
+    });
+    void WindowIsFullscreen().then((full) => {
+      if (useInitialState) setFullscreen(full);
+    }).catch(() => {});
+    return () => {
+      useInitialState = false;
+      unsubscribe();
+    };
+  }, [mac]);
+
+  const inset = mac && !fullscreen;
 
   // While dragging a tab or pane, hovering another tab switches to it so the
   // dragged item can be dropped into that tab's split.
@@ -95,10 +113,8 @@ export function TitleBar({
 
   return (
     <header
-      className={`drag flex items-center flex-shrink-0 bg-app select-none ${mac ? 'h-[52px]' : 'h-10'}`}
-      // macOS: the inset traffic lights sit ~26px from the top and end at ~88px,
-      // so the bar is taller (their centre line = ours) and the content starts clear of them.
-      style={{ paddingLeft: mac ? 96 : 8 }}
+      // Leave space for the inset macOS controls in a regular window.
+      className={`drag flex items-center flex-shrink-0 bg-app select-none ${inset ? 'h-[52px] pl-24' : 'h-10 pl-2'}`}
       onDoubleClick={(e) => {
         if (e.target === e.currentTarget) WindowToggleMaximise();
       }}

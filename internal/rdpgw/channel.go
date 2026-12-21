@@ -80,12 +80,20 @@ func (g *Gateway) takeChannel(token string) *channelTicket {
 }
 
 func (g *Gateway) serveChannel(w http.ResponseWriter, r *http.Request) {
+	if !g.allowedOrigin(r) {
+		http.Error(w, "untrusted origin", http.StatusForbidden)
+		return
+	}
+	if !websocket.IsWebSocketUpgrade(r) {
+		http.Error(w, "WebSocket upgrade required", http.StatusBadRequest)
+		return
+	}
 	t := g.takeChannel(r.URL.Query().Get("t"))
 	if t == nil {
 		http.Error(w, "invalid ticket", http.StatusUnauthorized)
 		return
 	}
-	ws, err := upgrader.Upgrade(w, r, nil)
+	ws, err := g.upgrader.Upgrade(w, r, nil)
 	if err != nil {
 		return
 	}

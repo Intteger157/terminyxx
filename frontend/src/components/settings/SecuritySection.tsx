@@ -1,6 +1,7 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { EyeOff, Fingerprint, KeyRound, Lock, ScanFace, ShieldCheck, TriangleAlert } from 'lucide-react';
-import { SetMasterPassword, TestBiometrics } from '../../../wailsjs/go/main/App';
+import { GetLegacyPasswordStatus, RetryLegacyPasswordMigration, SetMasterPassword, TestBiometrics } from '../../../wailsjs/go/main/App';
+import type { store } from '../../../wailsjs/go/models';
 import { Section, Row, Segmented, Toggle } from './SettingsDialog';
 import { Select } from '../ui/Select';
 import { errorText, useDialogs } from '../ui/Dialogs';
@@ -19,8 +20,41 @@ export function SecuritySection({ settings, modKey }: { settings: AppSettings; m
   const protection = useCaptureProtection();
   const [passwordDialog, setPasswordDialog] = useState(false);
   const [trustedHosts, setTrustedHosts] = useState(false);
+  const [legacyStatus, setLegacyStatus] = useState<store.LegacyPasswordStatus>();
+  const [legacyError, setLegacyError] = useState('');
+  const [legacyBusy, setLegacyBusy] = useState(false);
   const bioKind = lock.biometrics.kind || 'biometrics';
   const BioIcon = lock.biometrics.kind === 'Touch ID' ? Fingerprint : ScanFace;
+
+  useEffect(() => {
+    let active = true;
+    GetLegacyPasswordStatus()
+      .then((status) => { if (active) setLegacyStatus(status); })
+      .catch(() => { if (active) setLegacyError('Could not read the migration status.'); });
+    return () => { active = false; };
+  }, []);
+
+  const retryMigration = async () => {
+    setLegacyBusy(true);
+    setLegacyError('');
+    try {
+      setLegacyStatus(await RetryLegacyPasswordMigration());
+    } catch (e) {
+      setLegacyError(errorText(e));
+    } finally {
+      setLegacyBusy(false);
+    }
+  };
+  const legacyIssues: Record<string, string> = {
+    'vault-locked': 'Unlock the password vault and retry.',
+    'secure-storage': 'The system credential store is unavailable. Restore access and retry.',
+    database: 'A database error interrupted migration. Retry the migration.',
+  };
+  const legacyHint = legacyStatus?.pending
+    ? `${legacyStatus.pending} saved password${legacyStatus.pending === 1 ? ' remains' : 's remain'} in the old database. ${legacyIssues[legacyStatus.issue] ?? 'Move them to the system credential store.'}`
+    : legacyStatus?.cleanupPending
+      ? 'Database journal cleanup is pending. Close other Terminyxx windows and retry.'
+      : 'No passwords awaiting migration.';
 
   const removePassword = async () => {
     const current = await dialogs.prompt({
@@ -91,6 +125,15 @@ export function SecuritySection({ settings, modKey }: { settings: AppSettings; m
             </button>
           </div>
         </Row>
+        {(legacyStatus || legacyError) && (
+          <Row label="Legacy password migration" hint={legacyError || legacyHint}>
+            {(legacyError || !!legacyStatus?.pending || legacyStatus?.cleanupPending) && (
+              <button type="button" disabled={legacyBusy} className="btn-secondary h-8" onClick={() => void retryMigration()}>
+                {legacyBusy ? 'Retrying…' : 'Retry migration'}
+              </button>
+            )}
+          </Row>
+        )}
         <Disabled when={!lock.configured}>
           <Row
             label={`Unlock with ${bioKind}`}

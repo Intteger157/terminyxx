@@ -36,3 +36,15 @@ func TestBuildRDPFile(t *testing.T) {
 		t.Error("windows-only keys leaked into the macOS file")
 	}
 }
+
+func TestBuildRDPFileDisablesReadOnlyDrives(t *testing.T) {
+	for _, allDrives := range []bool{false, true} {
+		p := RDPProfile{Options: Options{DrivesReadOnly: true, AllDrives: allDrives, Drives: true, DrivePaths: []string{`C:\Share`}}}
+		for _, windows := range []bool{true, false} {
+			out := buildRDPFile(p, windows)
+			if !strings.Contains(out, "redirectdrives:i:0\r\n") || !strings.Contains(out, "drivestoredirect:s:\r\n") {
+				t.Errorf("read-only drives must be disabled (all=%v, Windows=%v):\n%s", allDrives, windows, out)
+			}
+		}
+	}
+}

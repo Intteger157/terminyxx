@@ -156,15 +156,28 @@ export function ConnectDialog({ initial, folders, onClose, onConnect, onSwitchTo
   const saveNotes = (p: SSHProfile) => {
     if (onSaveNotes && !sameNotes(notes, startNotes)) onSaveNotes(p.id, notes);
   };
-  const handleSubmit = (e: React.FormEvent) => {
+  const confirmProxyCommand = (p: SSHProfile) =>
+    p.proxy?.type !== 'command' ||
+    (initial?.proxy?.type === 'command' && initial.proxy.command === p.proxy.command &&
+      initial.host === p.host && initial.port === p.port && initial.username === p.username) ||
+    dialogs.confirm({
+      title: 'Allow local ProxyCommand',
+      message: `Connecting to ${p.username}@${p.host} (port ${p.port}) will run this command on your computer:\n\n${p.proxy.command}`,
+      confirmLabel: 'Allow command',
+      focusCancel: true,
+    });
+
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     const p = build();
+    if (!(await confirmProxyCommand(p))) return;
     if (saveProfile || editing) saveNotes(p);
     onConnect(p, saveProfile || editing, true);
   };
-  const saveOnly = () => {
+  const saveOnly = async () => {
     if (!formRef.current?.reportValidity()) return;
     const p = build();
+    if (!(await confirmProxyCommand(p))) return;
     saveNotes(p);
     onConnect(p, true, false);
   };
@@ -182,6 +195,7 @@ export function ConnectDialog({ initial, folders, onClose, onConnect, onSwitchTo
     <Modal
       title={editing ? `Edit ${initial?.name}` : 'New SSH connection'}
       subtitle={editing ? 'Changes are saved when you connect.' : 'Connect over SSH and optionally save the host.'}
+      width={editing ? 'max-w-lg' : undefined}
       onClose={onClose}
     >
       <form ref={formRef} onSubmit={handleSubmit} className="px-5 pb-5 pt-1 space-y-4">

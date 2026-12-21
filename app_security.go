@@ -219,6 +219,29 @@ func (a *App) UnlockApp(password string) error {
 	return nil
 }
 
+// GetLegacyPasswordStatus reports migration and database cleanup progress.
+func (a *App) GetLegacyPasswordStatus() (store.LegacyPasswordStatus, error) {
+	if err := a.guard(); err != nil {
+		return store.LegacyPasswordStatus{}, err
+	}
+	if a.data == nil {
+		return store.LegacyPasswordStatus{}, errors.New("storage is unavailable")
+	}
+	return a.data.LegacyPasswordStatus()
+}
+
+// RetryLegacyPasswordMigration retries transfer to the OS credential store.
+func (a *App) RetryLegacyPasswordMigration() (store.LegacyPasswordStatus, error) {
+	if err := a.guard(); err != nil {
+		return store.LegacyPasswordStatus{}, err
+	}
+	if a.data == nil {
+		return store.LegacyPasswordStatus{}, errors.New("storage is unavailable")
+	}
+	a.data.MoveLegacyPasswords()
+	return a.data.LegacyPasswordStatus()
+}
+
 // UnlockWithBiometrics shows the Touch ID / Windows Hello prompt and
 // unlocks once it succeeds. It requires the biometrics setting.
 func (a *App) UnlockWithBiometrics() error {

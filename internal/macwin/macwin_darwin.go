@@ -5,29 +5,20 @@ package macwin
 /*
 #cgo CFLAGS: -x objective-c
 #cgo LDFLAGS: -framework Cocoa
-#import <Cocoa/Cocoa.h>
+#include <stdint.h>
 
-static void installFullscreenFix(void) {
-	dispatch_async(dispatch_get_main_queue(), ^{
-		NSNotificationCenter *nc = [NSNotificationCenter defaultCenter];
-		NSOperationQueue *main = [NSOperationQueue mainQueue];
-		[nc addObserverForName:NSWindowWillEnterFullScreenNotification object:nil queue:main
-			usingBlock:^(NSNotification *n) {
-				NSWindow *w = n.object;
-				if (w.toolbar != nil) {
-					w.toolbar.visible = NO;
-				}
-			}];
-		[nc addObserverForName:NSWindowDidExitFullScreenNotification object:nil queue:main
-			usingBlock:^(NSNotification *n) {
-				NSWindow *w = n.object;
-				if (w.toolbar != nil) {
-					w.toolbar.visible = YES;
-				}
-			}];
-	});
-}
+void installFullscreenFix(uintptr_t callback);
 */
 import "C"
 
-func installFullscreenFix() { C.installFullscreenFix() }
+import "runtime/cgo"
+
+func installFullscreenFix(onChange func(bool)) {
+	// Like the notification observers, this handle lives for the app's lifetime.
+	C.installFullscreenFix(C.uintptr_t(cgo.NewHandle(onChange)))
+}
+
+//export reportFullscreenChange
+func reportFullscreenChange(callback C.uintptr_t, fullscreen C.int) {
+	cgo.Handle(callback).Value().(func(bool))(fullscreen != 0)
+}

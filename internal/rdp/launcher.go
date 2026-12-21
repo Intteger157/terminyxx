@@ -7,8 +7,8 @@ import (
 )
 
 type Launcher interface {
-	// Launch opens the profile in the OS's RDP client. Password may be empty.
-	Launch(profile RDPProfile, password string) error
+	// Launch opens the profile in the OS's RDP client, which handles authentication.
+	Launch(profile RDPProfile) error
 }
 
 func NewLauncher() Launcher {
@@ -94,6 +94,9 @@ func buildRDPFile(p RDPProfile, windowsOnly bool) string {
 
 	drives := cleanPaths(o.DrivePaths)
 	switch {
+	case o.DrivesReadOnly:
+		// Native clients cannot enforce our read-only drive policy.
+		lines = append(lines, "redirectdrives:i:0", "drivestoredirect:s:")
 	case o.AllDrives:
 		lines = append(lines, "redirectdrives:i:1", "drivestoredirect:s:*")
 	case o.Drives && len(drives) > 0:

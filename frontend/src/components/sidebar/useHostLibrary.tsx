@@ -30,6 +30,7 @@ import { rdpForSave, sshForSave, streamForSave } from '../../lib/profiles';
 import { planJumps } from '../../lib/importJumps';
 import { copyText } from '../../lib/clipboard';
 import { useAppLock } from '../../lib/appLock';
+import { getSettings } from '../../lib/settings';
 import {
   DeleteFolder,
   DeleteRDPProfile,
@@ -54,8 +55,7 @@ interface Options {
   editSSH: (p: SSHProfile) => void;
   newSSH: (folderId: string) => void;
   editRDP: (p: RDPProfile) => void;
-  /** external: open in the system's RDP client instead of a tab. */
-  connectRDP: (p: RDPProfile, external?: boolean) => void;
+  connectRDP: (p: RDPProfile, client?: 'builtin' | 'system') => void;
   newRDP: (folderId: string) => void;
   connectStream: (p: StreamProfile) => void;
   editStream: (p: StreamProfile) => void;
@@ -275,10 +275,11 @@ export function useHostLibrary(opts: Options) {
 
   const hostMenu = (e: React.MouseEvent, h: HostItem) => {
     const edit = () => (h.kind === 'ssh' ? opts.editSSH(h.profile) : h.kind === 'rdp' ? opts.editRDP(h.profile) : opts.editStream(h.profile));
+    const builtin = getSettings().rdp.builtin;
     const entries: MenuEntry[] = [
       { label: 'Connect', icon: <Play size={13} />, onSelect: () => openHost(h) },
       ...(h.kind === 'rdp'
-        ? [{ label: 'Open in system client', icon: <Monitor size={13} />, onSelect: () => opts.connectRDP(h.profile, true) } as MenuEntry]
+        ? [{ label: builtin ? 'Open in system client' : 'Open in built-in client', icon: <Monitor size={13} />, onSelect: () => opts.connectRDP(h.profile, builtin ? 'system' : 'builtin') }]
         : []),
       { label: 'Edit…', icon: <Pencil size={13} />, onSelect: edit },
       { label: 'Duplicate', icon: <Copy size={13} />, onSelect: () => void duplicateHost(h) },

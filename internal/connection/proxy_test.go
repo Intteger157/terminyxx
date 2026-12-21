@@ -202,6 +202,27 @@ func TestProxyCommand(t *testing.T) {
 	}
 }
 
+func TestProxyCommandSubstitutionValidation(t *testing.T) {
+	line, err := expandProxyCommand("proxy %h %p %r 100%%", "2001:db8::1", 22, "admin@example.org")
+	if err != nil || line != "proxy 2001:db8::1 22 admin@example.org 100%" {
+		t.Fatalf("unexpected template expansion: %q, %v", line, err)
+	}
+	for _, invalid := range []struct {
+		host string
+		user string
+		port int
+	}{
+		{host: "two words", user: "admin", port: 22},
+		{host: "example.org", user: "admin\nuser", port: 22},
+		{host: "example.org", user: "-option", port: 22},
+		{host: "example.org", user: "admin", port: 65536},
+	} {
+		if _, err := expandProxyCommand("proxy %h %p %r", invalid.host, invalid.port, invalid.user); err == nil {
+			t.Errorf("accepted invalid placeholder values: %+v", invalid)
+		}
+	}
+}
+
 func TestParseX11Display(t *testing.T) {
 	for in, want := range map[string]string{
 		"localhost:0.0": "tcp 127.0.0.1:6000",

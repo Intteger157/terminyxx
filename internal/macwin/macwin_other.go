@@ -2,4 +2,4 @@
 
 package macwin
 
-func installFullscreenFix() {}
+func installFullscreenFix(func(bool)) {}

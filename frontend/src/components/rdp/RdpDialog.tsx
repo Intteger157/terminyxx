@@ -252,12 +252,11 @@ export function RdpDialog({ initial, onClose, onSave, onSwitchToSsh, notes: init
               {isMac && !builtin && <p className="text-2xs text-gray-600">Folder sharing on macOS is configured in Windows App itself.</p>}
             </div>
           )}
-          {builtin && (opts.allDrives || opts.drivePaths.length > 0) && (
-            <Toggle
-              checked={!!opts.drivesReadOnly}
-              onChange={(v) => set('drivesReadOnly', v)}
-              label="Read-only (the remote computer can't change or delete files)"
-            />
+          {(opts.allDrives || opts.drivePaths.length > 0) && (
+            <div className="space-y-1.5">
+              <Toggle checked={!!opts.drivesReadOnly} onChange={(v) => set('drivesReadOnly', v)} label="Read-only (built-in client)" />
+              {opts.drivesReadOnly && <p className="text-2xs text-gray-400">With Read-only enabled, the system client opens without shared folders or drives.</p>}
+            </div>
           )}
         </div>
 

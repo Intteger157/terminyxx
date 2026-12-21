@@ -14,6 +14,8 @@ import (
 	"io"
 	"math/big"
 	"net"
+	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -181,8 +183,11 @@ func TestGatewaySession(t *testing.T) {
 	}
 
 	// A ticket is single-use.
-	if resp := roundTrip(t, url, token); resp.Error.HTTPStatus != 401 {
-		t.Fatalf("reused ticket: %+v", resp.Error)
+	if conn, resp, err := websocket.DefaultDialer.Dial(url, nil); err == nil || resp == nil || resp.StatusCode != 401 {
+		if conn != nil {
+			conn.Close()
+		}
+		t.Fatalf("accepted reused ticket: %v, %v", resp, err)
 	}
 
 	g.Close("tab1")
@@ -199,6 +204,44 @@ func dialWS(t *testing.T, url string) *websocket.Conn {
 		t.Fatal(err)
 	}
 	return ws
+}
+
+func TestRDPUpgradeRequiresOriginAndTicket(t *testing.T) {
+	const origin = "http://wails.localhost"
+	g := New(nil, origin)
+	defer g.Shutdown()
+	wsURL, proxyAuth, err := g.Begin(context.Background(), "tab").Issue("localhost", 3389)
+	if err != nil {
+		t.Fatal(err)
+	}
+	endpoint, err := url.Parse(wsURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if endpoint.Query().Get("t") == proxyAuth {
+		t.Fatal("the protocol token must not appear in the URL")
+	}
+	for _, tc := range []struct {
+		url    string
+		origin string
+		status int
+	}{
+		{wsURL, "https://example.org", http.StatusForbidden},
+		{strings.SplitN(wsURL, "?", 2)[0], origin, http.StatusUnauthorized},
+	} {
+		conn, resp, err := websocket.DefaultDialer.Dial(tc.url, http.Header{"Origin": {tc.origin}})
+		if conn != nil {
+			_ = conn.Close()
+		}
+		if err == nil || resp == nil || resp.StatusCode != tc.status {
+			t.Fatalf("origin %q: got %v, %v, want HTTP %d", tc.origin, resp, err, tc.status)
+		}
+	}
+	conn, _, err := websocket.DefaultDialer.Dial(wsURL, http.Header{"Origin": {origin}})
+	if err != nil {
+		t.Fatalf("valid origin and unused ticket were rejected: %v", err)
+	}
+	_ = conn.Close()
 }
 
 func sendRequest(t *testing.T, ws *websocket.Conn, token string) {

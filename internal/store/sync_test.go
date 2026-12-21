@@ -85,7 +85,8 @@ func TestImportResetsRiskyFlagsAndReportsConflicts(t *testing.T) {
 		{ID: "a", Name: "a", Host: "other", Port: 22, Username: "u", AgentForwarding: true,
 			Tunnels: []Tunnel{keep, {ID: "t2", Kind: "dynamic", BindPort: 1080, AutoStart: true}}},
 		// New host: restricted settings require local approval.
-		{ID: "b", Name: "b", Host: "h", Port: 22, Username: "u", AgentForwarding: true, AllowLegacyAlgorithms: true},
+		{ID: "b", Name: "b", Host: "h", Port: 22, Username: "u", AgentForwarding: true, AllowLegacyAlgorithms: true,
+			Tunnels: []Tunnel{{ID: "t3", Kind: "dynamic", BindHost: "0.0.0.0", BindPort: 1080, AllowNetwork: true}}},
 	}})
 	must(t, err)
 	if len(res.SkippedConflicts) != 1 || res.SkippedConflicts[0] != "a" || res.FlagsReset != 1 || res.Hosts != 1 {
@@ -95,7 +96,7 @@ func TestImportResetsRiskyFlagsAndReportsConflicts(t *testing.T) {
 	if a.Host != "old" || !a.AgentForwarding || len(a.Tunnels) != 1 || a.Tunnels[0] != keep {
 		t.Fatalf("host a %+v", a)
 	}
-	if b, _ := s.GetSSHProfile("b"); b.AgentForwarding || b.AllowLegacyAlgorithms {
+	if b, _ := s.GetSSHProfile("b"); b.AgentForwarding || b.AllowLegacyAlgorithms || len(b.Tunnels) != 1 || b.Tunnels[0].AllowNetwork {
 		t.Fatal("restricted settings imported for a new host")
 	}
 }

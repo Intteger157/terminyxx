@@ -82,6 +82,20 @@ func TestLocalForward(t *testing.T) {
 	}
 }
 
+func TestStartTunnelWhileClosing(t *testing.T) {
+	m, id := connected(t)
+	conn, err := m.get(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Close signals stop before it closes the SSH client or the listeners.
+	conn.once.Do(func() { close(conn.stop) })
+	spec := TunnelSpec{ID: "late", Kind: TunnelLocal, DestHost: "127.0.0.1", DestPort: 80}
+	if _, err := m.StartTunnel(id, spec); err == nil {
+		t.Fatal("started a listener on a closing connection")
+	}
+}
+
 func TestRemoteForward(t *testing.T) {
 	m, id := connected(t)
 	h, p := echoServer(t)
@@ -205,6 +219,12 @@ func TestTunnelValidation(t *testing.T) {
 	}
 	if _, err := m.StartTunnel(id, TunnelSpec{ID: "x", Kind: "bogus"}); err == nil {
 		t.Error("unknown kind should fail")
+	}
+	for _, kind := range []string{TunnelLocal, TunnelRemote, TunnelDynamic} {
+		spec := TunnelSpec{ID: "unapproved", Kind: kind, BindHost: "0.0.0.0", BindPort: 8080, DestHost: "localhost", DestPort: 80}
+		if _, err := m.StartTunnel(id, spec); err == nil || !strings.Contains(err.Error(), "approve network access") {
+			t.Errorf("%s tunnel accepted a network address without approval: %v", kind, err)
+		}
 	}
 }
 

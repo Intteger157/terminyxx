@@ -106,6 +106,7 @@ export interface SavedTunnel {
   destHost: string;
   destPort: number;
   autoStart: boolean;
+  allowNetwork?: boolean;
 }
 
 export interface Folder {

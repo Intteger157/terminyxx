@@ -306,7 +306,7 @@ func resetRiskyFlags(p *SSHProfile, local *SSHProfile) bool {
 	}
 	for i := range p.Tunnels {
 		t := &p.Tunnels[i]
-		if !t.AutoStart {
+		if !t.AutoStart && !t.AllowNetwork {
 			continue
 		}
 		keep := false
@@ -320,6 +320,7 @@ func resetRiskyFlags(p *SSHProfile, local *SSHProfile) bool {
 		}
 		if !keep {
 			t.AutoStart = false
+			t.AllowNetwork = false
 			changed = true
 		}
 	}

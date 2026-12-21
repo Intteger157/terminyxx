@@ -126,6 +126,11 @@ func TestLegacyRDPPasswordMigrationRetriesWithUnlockedVault(t *testing.T) {
 		}
 	}
 	assertLegacyRows(2)
+	status, err := s.LegacyPasswordStatus()
+	must(t, err)
+	if status.Pending != 2 || status.Issue != "secure-storage" {
+		t.Fatalf("unavailable credential store: %+v", status)
+	}
 	must(t, s.Close())
 
 	vault := NewVault(keychain)
@@ -135,6 +140,11 @@ func TestLegacyRDPPasswordMigrationRetriesWithUnlockedVault(t *testing.T) {
 	vault.SetEnabled(true)
 	s.MoveLegacyPasswords()
 	assertLegacyRows(2)
+	status, err = s.LegacyPasswordStatus()
+	must(t, err)
+	if status.Pending != 2 || status.Issue != "vault-locked" {
+		t.Fatalf("locked vault: %+v", status)
+	}
 	// A page written before the migration can still contain the password in
 	// the WAL even if the next update clears the password column.
 	_, err = s.db.Exec(`UPDATE rdp_profiles SET name = 'Changed name' WHERE id = 'needs-migration'`)
@@ -149,6 +159,11 @@ func TestLegacyRDPPasswordMigrationRetriesWithUnlockedVault(t *testing.T) {
 	s.MoveLegacyPasswords()
 	s.MoveLegacyPasswords()
 	assertLegacyRows(0)
+	status, err = s.LegacyPasswordStatus()
+	must(t, err)
+	if status.Pending != 0 || status.Issue != "" || status.CleanupPending {
+		t.Fatalf("completed migration: %+v", status)
+	}
 
 	for id, want := range map[string]string{"needs-migration": oldPassword, "has-new-password": "new-rdp-fixture"} {
 		p, err := s.GetRDPProfile(id)
@@ -409,6 +424,34 @@ func TestSSHJumpAndTunnelsRoundTrip(t *testing.T) {
 	}
 	if len(p.Tunnels) != 1 || !p.Tunnels[0].AutoStart || p.Tunnels[0].DestPort != 5432 {
 		t.Fatalf("tunnels: %+v", p.Tunnels)
+	}
+}
+
+func TestAddSSHTunnelPreservesProfile(t *testing.T) {
+	s, err := Open(filepath.Join(t.TempDir(), "t.db"), NewMemorySecrets())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+
+	existing := Tunnel{ID: "existing", Kind: "local", BindPort: 8080, DestHost: "db", DestPort: 5432, AutoStart: true}
+	added := Tunnel{ID: "new", Kind: "local", BindHost: "127.0.0.1", DestHost: "web", DestPort: 80}
+	must(t, s.SaveSSHProfile(SSHProfile{ID: "host", Name: "My host", Host: "h", Password: "pw", Tunnels: []Tunnel{existing}}))
+	must(t, s.AddSSHTunnel("host", added))
+	must(t, s.AddSSHTunnel("host", added))
+
+	p, err := s.GetSSHProfile("host")
+	must(t, err)
+	if p.Name != "My host" || len(p.Tunnels) != 2 || p.Tunnels[0] != existing || p.Tunnels[1] != added {
+		t.Fatalf("unexpected profile after saving a tunnel: %+v", p)
+	}
+	pw, err := s.SSHPassword("host")
+	must(t, err)
+	if pw != "pw" {
+		t.Fatal("saving a tunnel changed the profile password")
+	}
+	if err := s.AddSSHTunnel("missing", added); err == nil {
+		t.Fatal("saving a tunnel for a missing profile succeeded")
 	}
 }
 

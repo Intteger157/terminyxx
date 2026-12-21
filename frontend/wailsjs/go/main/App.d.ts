@@ -3,9 +3,9 @@
 import {updater} from '../models';
 import {sshkeys} from '../models';
 import {security} from '../models';
+import {store} from '../models';
 import {capture} from '../models';
 import {connection} from '../models';
-import {store} from '../models';
 import {importers} from '../models';
 import {printing} from '../models';
 import {rdp} from '../models';
@@ -43,6 +43,8 @@ export function ExportSync(arg1:string,arg2:boolean):Promise<string>;
 export function GenerateSSHKey(arg1:string,arg2:string,arg3:string):Promise<sshkeys.Key>;
 
 export function GetBiometrics():Promise<security.BiometricInfo>;
+
+export function GetLegacyPasswordStatus():Promise<store.LegacyPasswordStatus>;
 
 export function GetLocalHome():Promise<string>;
 
@@ -162,6 +164,8 @@ export function RemoveTrustedCert(arg1:string):Promise<void>;
 
 export function RemoveTrustedHost(arg1:string):Promise<void>;
 
+export function RetryLegacyPasswordMigration():Promise<store.LegacyPasswordStatus>;
+
 export function SFTPCancelDragOut(arg1:string):Promise<void>;
 
 export function SFTPCancelTransfer(arg1:string):Promise<void>;
@@ -207,6 +211,8 @@ export function SaveInventory(arg1:store.Inventory):Promise<void>;
 export function SaveRDPProfile(arg1:rdp.RDPProfile):Promise<void>;
 
 export function SaveSSHProfile(arg1:store.SSHProfile):Promise<void>;
+
+export function SaveSSHTunnel(arg1:string,arg2:string,arg3:string):Promise<void>;
 
 export function SaveSettings(arg1:string):Promise<void>;
 

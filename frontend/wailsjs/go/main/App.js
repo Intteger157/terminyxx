@@ -62,6 +62,10 @@ export function GetBiometrics() {
   return window['go']['main']['App']['GetBiometrics']();
 }
 
+export function GetLegacyPasswordStatus() {
+  return window['go']['main']['App']['GetLegacyPasswordStatus']();
+}
+
 export function GetLocalHome() {
   return window['go']['main']['App']['GetLocalHome']();
 }
@@ -298,6 +302,10 @@ export function RemoveTrustedHost(arg1) {
   return window['go']['main']['App']['RemoveTrustedHost'](arg1);
 }
 
+export function RetryLegacyPasswordMigration() {
+  return window['go']['main']['App']['RetryLegacyPasswordMigration']();
+}
+
 export function SFTPCancelDragOut(arg1) {
   return window['go']['main']['App']['SFTPCancelDragOut'](arg1);
 }
@@ -388,6 +396,10 @@ export function SaveRDPProfile(arg1) {
 
 export function SaveSSHProfile(arg1) {
   return window['go']['main']['App']['SaveSSHProfile'](arg1);
+}
+
+export function SaveSSHTunnel(arg1, arg2, arg3) {
+  return window['go']['main']['App']['SaveSSHTunnel'](arg1, arg2, arg3);
 }
 
 export function SaveSettings(arg1) {

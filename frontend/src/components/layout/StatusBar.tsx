@@ -1,7 +1,7 @@
 import { ArrowUpCircle, Box, Copy, EyeOff, ScrollText, FolderTree, Lock, Maximize2, Plug, RotateCw, ShieldAlert, ShieldCheck, Unplug, Upload } from 'lucide-react';
 import { showCaptureNotice, useCaptureProtection } from '../../lib/captureProtection';
 import { useUpdates } from '../../lib/updates';
-import type { TerminalTab } from '../../types';
+import type { SSHProfile, TerminalTab } from '../../types';
 import { TunnelsPopover } from '../terminal/TunnelsPopover';
 import { RecordButton } from '../recordings/RecordButton';
 import { HostMonitor } from './HostMonitor';
@@ -9,6 +9,8 @@ import { RDP_SEND_FILES_EVENT } from '../rdp/RdpPane';
 
 interface StatusBarProps {
   tab: TerminalTab | null;
+  savedSSHProfile?: SSHProfile;
+  onTunnelSaved: () => Promise<void>;
   size: { cols: number; rows: number } | null;
   sftpOpen: boolean;
   openTabs: number;
@@ -39,7 +41,7 @@ const LABEL: Record<TerminalTab['status'], string> = {
   disconnected: 'Disconnected',
 };
 
-export function StatusBar({ tab, size, sftpOpen, openTabs, onToggleSftp, onDisconnect, onReconnect, onOpenSecurity, onOpenUpdates, masking, onToggleMasking, lockConfigured, onLock, onOpenSnippets, onOpenRecordings, onOpenContainers, onRdpFullscreen, broadcast, onToggleBroadcast }: StatusBarProps) {
+export function StatusBar({ tab, savedSSHProfile, onTunnelSaved, size, sftpOpen, openTabs, onToggleSftp, onDisconnect, onReconnect, onOpenSecurity, onOpenUpdates, masking, onToggleMasking, lockConfigured, onLock, onOpenSnippets, onOpenRecordings, onOpenContainers, onRdpFullscreen, broadcast, onToggleBroadcast }: StatusBarProps) {
   const protection = useCaptureProtection();
   const update = useUpdates().result;
   const status = tab?.status;
@@ -182,7 +184,7 @@ export function StatusBar({ tab, size, sftpOpen, openTabs, onToggleSftp, onDisco
         </button>
       )}
       {tab && status === 'connected' && !sftpOnly && <RecordButton tab={tab} onOpenLibrary={onOpenRecordings} />}
-      {tab && status === 'connected' && tab.profile && <TunnelsPopover tab={tab} />}
+      {tab?.profile && status === 'connected' && <TunnelsPopover key={tab.id} tab={tab} savedProfile={savedSSHProfile} onSaved={onTunnelSaved} />}
       {status === 'connected' && !tab?.stream && !sftpOnly && (
         <button
           className={`flex items-center gap-1 h-5 px-2 rounded-md transition-colors ${

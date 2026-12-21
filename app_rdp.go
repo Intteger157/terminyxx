@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net"
 	"os"
+	"runtime"
 	"strconv"
 
 	"github.com/gorilla/websocket"
@@ -13,6 +14,27 @@ import (
 	"terminyxx/internal/rdpdrive"
 	"terminyxx/internal/rdpgw"
 )
+
+func rdpGatewayOrigins(ctx context.Context) []string {
+	origins := []string{"http://wails.localhost", "wails://wails"}
+	if runtime.GOOS == "darwin" {
+		// WKWebView can serialize a custom-scheme origin as opaque. An
+		// issued ticket is required before either gateway endpoint upgrades.
+		origins = append(origins, "null")
+	}
+	if dev, _ := ctx.Value("devserver").(string); dev != "" {
+		if host, port, err := net.SplitHostPort(dev); err == nil {
+			origins = append(origins, "http://"+net.JoinHostPort("wails.localhost", port), "wails://wails:"+port)
+			for _, name := range []string{"localhost", "127.0.0.1", "::1"} {
+				origins = append(origins, "http://"+net.JoinHostPort(name, port))
+			}
+			if host != "" {
+				origins = append(origins, "http://"+dev)
+			}
+		}
+	}
+	return origins
+}
 
 // RDPSession is what the built-in RDP client (IronRDP in the webview) needs
 // to start a session through the local gateway.

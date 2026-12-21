@@ -8,6 +8,7 @@ import (
 	"log"
 	"net"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -30,6 +31,8 @@ type TunnelSpec struct {
 	BindPort int    `json:"bindPort"` // 0 = pick a free port (local/dynamic)
 	DestHost string `json:"destHost"` // unused for dynamic
 	DestPort int    `json:"destPort"`
+	// AllowNetwork records approval to listen beyond loopback for this forward.
+	AllowNetwork bool `json:"allowNetwork"`
 }
 
 // TunnelInfo is a running tunnel as shown in the UI.
@@ -53,7 +56,7 @@ const maxTunnelConns = 256
 // isLoopbackBind reports whether host only accepts connections from this
 // computer.
 func isLoopbackBind(host string) bool {
-	if host == "localhost" {
+	if strings.EqualFold(host, "localhost") {
 		return true
 	}
 	ip := net.ParseIP(host)
@@ -109,6 +112,13 @@ func (c *ManagedConnection) StartTunnel(spec TunnelSpec) (TunnelInfo, error) {
 			spec.BindHost = "127.0.0.1"
 		}
 	}
+	if !isLoopbackBind(spec.BindHost) && !spec.AllowNetwork {
+		return TunnelInfo{}, errors.New("approve network access for this tunnel in the host settings")
+	}
+	if spec.Kind != TunnelRemote && strings.EqualFold(spec.BindHost, "localhost") {
+		// Avoid relying on the local resolver to bind only to a loopback interface.
+		spec.BindHost = "127.0.0.1"
+	}
 	switch spec.Kind {
 	case TunnelLocal, TunnelRemote:
 		if spec.DestHost == "" || spec.DestPort <= 0 || spec.DestPort > 65535 {
@@ -125,6 +135,12 @@ func (c *ManagedConnection) StartTunnel(spec TunnelSpec) (TunnelInfo, error) {
 	set := c.tunnels()
 	set.mu.Lock()
 	defer set.mu.Unlock()
+	// Close signals stop before taking set.mu to close the listeners.
+	select {
+	case <-c.stop:
+		return TunnelInfo{}, errors.New("not connected")
+	default:
+	}
 	if _, ok := set.m[spec.ID]; ok {
 		return TunnelInfo{}, fmt.Errorf("tunnel %s is already running", spec.ID)
 	}
