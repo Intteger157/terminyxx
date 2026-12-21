@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { hostTagColor } from '../../lib/hostOptions';
 import { House, Minus, PanelLeft, Search, Settings, Square, X } from 'lucide-react';
-import { EventsOn, Quit, WindowIsFullscreen, WindowMinimise, WindowToggleMaximise } from '../../../wailsjs/runtime/runtime';
+import { Quit, WindowIsFullscreen, WindowMinimise, WindowToggleMaximise } from '../../../wailsjs/runtime/runtime';
 import type { TerminalTab } from '../../types';
 import { hostColor, modKey } from '../../lib/hosts';
 import type { Platform } from '../../lib/hosts';
@@ -50,21 +50,29 @@ export function TitleBar({
   const [fullscreen, setFullscreen] = useState(false);
   useEffect(() => {
     if (!mac) return;
-    let useInitialState = true;
-    const unsubscribe = EventsOn('window:fullscreen', (full: boolean) => {
-      useInitialState = false;
-      setFullscreen(full);
-    });
-    void WindowIsFullscreen().then((full) => {
-      if (useInitialState) setFullscreen(full);
-    }).catch(() => {});
+    let timer = 0;
+    let resizeVersion = 0;
+    const syncFullscreen = () => {
+      const version = resizeVersion;
+      void WindowIsFullscreen().then((full) => {
+        if (version === resizeVersion) setFullscreen(full);
+      }).catch(() => {});
+    };
+    const onResize = () => {
+      resizeVersion++;
+      window.clearTimeout(timer);
+      timer = window.setTimeout(syncFullscreen, 300);
+    };
+    window.addEventListener('resize', onResize);
+    syncFullscreen();
     return () => {
-      useInitialState = false;
-      unsubscribe();
+      resizeVersion++;
+      window.clearTimeout(timer);
+      window.removeEventListener('resize', onResize);
     };
   }, [mac]);
 
-  const inset = mac && !fullscreen;
+  const showMacControls = mac && !fullscreen;
 
   // While dragging a tab or pane, hovering another tab switches to it so the
   // dragged item can be dropped into that tab's split.
@@ -113,8 +121,8 @@ export function TitleBar({
 
   return (
     <header
-      // Leave space for the inset macOS controls in a regular window.
-      className={`drag flex items-center flex-shrink-0 bg-app select-none ${inset ? 'h-[52px] pl-24' : 'h-10 pl-2'}`}
+      // Leave space for the macOS controls in a regular window.
+      className={`drag flex h-10 items-center flex-shrink-0 bg-app select-none ${showMacControls ? 'pl-20' : 'pl-2'}`}
       onDoubleClick={(e) => {
         if (e.target === e.currentTarget) WindowToggleMaximise();
       }}

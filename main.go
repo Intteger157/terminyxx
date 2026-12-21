@@ -40,13 +40,13 @@ func main() {
 		DragAndDrop: &options.DragAndDrop{
 			EnableFileDrop: true,
 		},
-		// Custom title bar: frameless on Windows, inset traffic lights on macOS.
+		// Custom title bar: frameless on Windows, standard traffic lights on macOS.
 		Frameless: runtime.GOOS == "windows",
 		Windows: &windows.Options{
 			Theme: windows.Dark,
 		},
 		Mac: &mac.Options{
-			TitleBar:   mac.TitleBarHiddenInset(),
+			TitleBar:   mac.TitleBarHidden(),
 			Appearance: mac.NSAppearanceNameDarkAqua,
 		},
 		OnStartup:  app.startup,
