@@ -7,17 +7,12 @@ void installFullscreenFix(uintptr_t callback) {
 	dispatch_async(dispatch_get_main_queue(), ^{
 		NSNotificationCenter *nc = [NSNotificationCenter defaultCenter];
 		NSOperationQueue *main = [NSOperationQueue mainQueue];
-		[nc addObserverForName:NSWindowWillEnterFullScreenNotification object:nil queue:main
-			usingBlock:^(NSNotification *n) {
-				NSWindow *w = n.object;
-				if (w.toolbar != nil) {
-					w.toolbar.visible = NO;
-				}
-			}];
 		[nc addObserverForName:NSWindowDidEnterFullScreenNotification object:nil queue:main
 			usingBlock:^(NSNotification *n) {
 				NSWindow *w = n.object;
 				if (w.toolbar != nil) {
+					// AppKit lays out the toolbar as part of the full-screen transition.
+					w.toolbar.visible = NO;
 					reportFullscreenChange(callback, 1);
 				}
 			}];
