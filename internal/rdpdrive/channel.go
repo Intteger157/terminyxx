@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"regexp"
 	"sort"
 	"sync"
 	"time"
@@ -63,7 +64,7 @@ func encodeReply(r Reply) ([]byte, error) {
 //
 // With a trace writer, pulse (if set) is logged every 2 seconds, so the trace
 // shows whether the rest of the session is still moving.
-func Serve(parent context.Context, s *Session, ws *websocket.Conn, locked func() bool, trace io.Writer, pulse func() string) {
+func Serve(parent context.Context, s *Session, ws *websocket.Conn, locked func() bool, trace io.Writer, pulse func() string, traceID uint64) {
 	ws.SetReadLimit(16 << 20)
 	ctx, cancel := context.WithCancel(parent)
 	stopClose := context.AfterFunc(ctx, func() { _ = ws.Close() })
@@ -72,7 +73,7 @@ func Serve(parent context.Context, s *Session, ws *websocket.Conn, locked func()
 		s:      s,
 		ws:     ws,
 		locked: locked,
-		t:      newTracer(trace),
+		t:      newTracer(trace, traceID),
 		queues: map[uint32][]queuedRequest{},
 		slots:  make(chan struct{}, maxConcurrent),
 	}
@@ -86,7 +87,7 @@ func Serve(parent context.Context, s *Session, ws *websocket.Conn, locked func()
 	if trace != nil && pulse != nil {
 		stop := make(chan struct{})
 		defer close(stop)
-		go func() {
+		d.wg.Go(func() {
 			tick := time.NewTicker(2 * time.Second)
 			defer tick.Stop()
 			for {
@@ -94,11 +95,11 @@ func Serve(parent context.Context, s *Session, ws *websocket.Conn, locked func()
 				case <-stop:
 					return
 				case <-tick.C:
-					d.t.log(Request{Op: "note", Path: "pulse " + pulse()}, Reply{}, time.Now())
+					d.t.gatewayPulse(pulse())
 					d.t.flush()
 				}
 			}
-		}()
+		})
 	}
 	for {
 		mt, msg, err := ws.ReadMessage()
@@ -266,6 +267,7 @@ type opStats struct {
 }
 
 type tracer struct {
+	id    uint64
 	mu    sync.Mutex
 	w     io.Writer
 	begin time.Time
@@ -273,14 +275,25 @@ type tracer struct {
 	ops   map[string]*opStats
 }
 
-func newTracer(w io.Writer) *tracer {
+func newTracer(w io.Writer, id uint64) *tracer {
 	now := time.Now()
-	t := &tracer{w: w, begin: now, last: now, ops: map[string]*opStats{}}
+	t := &tracer{id: id, w: w, begin: now, last: now, ops: map[string]*opStats{}}
 	if w != nil {
-		fmt.Fprintf(w, "--- drive session %s\n", now.Format(time.RFC3339))
+		fmt.Fprintf(w, "--- drive session=%d %s\n", id, now.Format(time.RFC3339))
 	}
 	return t
 }
+
+// Only the local gateway constructs this message. Never pass client notes here.
+func (t *tracer) gatewayPulse(stats string) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	fmt.Fprintf(t.w, "session=%d pulse %s\n", t.id, stats)
+}
+
+// Notes share the path field with filesystem requests. Accept only the
+// complete numeric heartbeat formats produced by the JS and WASM clients.
+var clientPulse = regexp.MustCompile(`^pulse (js: pending=[0-9]+ ws_buffered=[0-9]+ queued=[0-9]+ last_request=[0-9]+ms ago|wasm: frames_in=[0-9]+ bytes_in=[0-9]+ frames_out=[0-9]+ bytes_out=[0-9]+ events=[0-9]+)$`)
 
 func (t *tracer) log(req Request, reply Reply, start time.Time) {
 	if t.w == nil {
@@ -291,6 +304,12 @@ func (t *tracer) log(req Request, reply Reply, start time.Time) {
 	end := time.Now()
 	gap, here := max(start.Sub(t.last), 0), end.Sub(start)
 	t.last = end
+	switch req.Op {
+	case "create", "rename", "close", "read", "write", "stat", "list", "volume",
+		"setBasic", "setSize", "setDelete", "reset", "note":
+	default:
+		req.Op = "unknown"
+	}
 	st := t.ops[req.Op]
 	if st == nil {
 		st = &opStats{}
@@ -300,19 +319,21 @@ func (t *tracer) log(req Request, reply Reply, start time.Time) {
 	st.here += here
 	st.gap += gap
 	st.bytes += len(req.Data) + len(reply.Data)
-	detail := req.Path
+	detail := ""
 	switch req.Op {
 	case "read":
 		detail = fmt.Sprintf("off=%.0f len=%d got=%d", req.Offset, req.Length, len(reply.Data))
 	case "write":
 		detail = fmt.Sprintf("off=%.0f len=%d", req.Offset, len(req.Data))
-	case "rename":
-		detail = req.To
+	case "note":
+		if len(req.Path) <= 256 && clientPulse.MatchString(req.Path) {
+			detail = req.Path
+		}
 	case "list":
-		detail = fmt.Sprintf("%s entries=%d", req.Path, len(reply.Entries))
+		detail = fmt.Sprintf("entries=%d", len(reply.Entries))
 	}
-	fmt.Fprintf(t.w, "%9.3fs gap=%7.1fms here=%6.1fms #%d %-9s file=%d %s -> %#x\n",
-		end.Sub(t.begin).Seconds(), ms64(gap), ms64(here), req.ID, req.Op, req.FileID, detail, reply.Status)
+	fmt.Fprintf(t.w, "session=%d %9.3fs gap=%7.1fms here=%6.1fms #%d %-9s file=%d %s -> %#x\n",
+		t.id, end.Sub(t.begin).Seconds(), ms64(gap), ms64(here), req.ID, req.Op, req.FileID, detail, reply.Status)
 }
 
 // flush writes buffered trace lines out, so the log can be read live.
@@ -335,10 +356,10 @@ func (t *tracer) summary() {
 		names = append(names, k)
 	}
 	sort.Strings(names)
-	fmt.Fprintf(t.w, "--- summary after %.1fs\n", time.Since(t.begin).Seconds())
+	fmt.Fprintf(t.w, "--- session=%d summary after %.1fs\n", t.id, time.Since(t.begin).Seconds())
 	for _, k := range names {
 		st := t.ops[k]
-		fmt.Fprintf(t.w, "%-9s n=%-6d here=%8.1fms gap=%9.1fms bytes=%d\n", k, st.count, ms64(st.here), ms64(st.gap), st.bytes)
+		fmt.Fprintf(t.w, "session=%d %-9s n=%-6d here=%8.1fms gap=%9.1fms bytes=%d\n", t.id, k, st.count, ms64(st.here), ms64(st.gap), st.bytes)
 	}
 }
 

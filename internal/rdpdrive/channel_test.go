@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/gorilla/websocket"
 )
@@ -54,7 +55,7 @@ func TestServeOverWebSocket(t *testing.T) {
 			return
 		}
 		defer ws.Close()
-		Serve(r.Context(), s, ws, locked.Load, &trace, nil)
+		Serve(r.Context(), s, ws, locked.Load, &trace, nil, 1)
 		close(done)
 	}))
 	defer srv.Close()
@@ -115,7 +116,7 @@ func TestServeKeepsOrderPerHandleUnderLoad(t *testing.T) {
 			return
 		}
 		defer ws.Close()
-		Serve(r.Context(), s, ws, nil, nil, nil)
+		Serve(r.Context(), s, ws, nil, nil, nil, 2)
 	}))
 	defer srv.Close()
 	ws, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(srv.URL, "http"), nil)
@@ -191,4 +192,26 @@ func TestDriveQueueAdmissionLimitsRequestsAndBytes(t *testing.T) {
 			t.Fatal("byte limit not enforced")
 		}
 	})
+}
+
+func TestDriveTraceMetadataOnly(t *testing.T) {
+	var out bytes.Buffer
+	tr := newTracer(&out, 42)
+	const path = "private-marker/secret.txt"
+	const pulse = "pulse js: pending=2 ws_buffered=17 queued=1 last_request=5ms ago"
+	for _, op := range []string{"create", "list", "rename", "write", "read", "note", path} {
+		tr.log(Request{ID: 11, FileID: 22, Op: op, Path: path, To: path, Data: []byte(path)}, Reply{Status: StatusAccessDenied}, time.Now())
+	}
+	for _, note := range []string{pulse, pulse + "\n" + path, "pulse gateway: " + path} {
+		tr.log(Request{Op: "note", Path: note}, Reply{}, time.Now())
+	}
+	tr.summary()
+	if strings.Contains(out.String(), "private-marker") {
+		t.Fatal("private drive field in trace")
+	}
+	for _, want := range []string{"session=42", "rename", "entries=0", "#11", "file=22", "0xc0000022", "here=", "bytes=", pulse, "unknown"} {
+		if !strings.Contains(out.String(), want) {
+			t.Errorf("missing %s", want)
+		}
+	}
 }

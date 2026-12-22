@@ -128,7 +128,7 @@ func (a *App) RDPOpen(tabID, profileID, password, acceptFingerprint string) (RDP
 	driveURL := ""
 	if len(drives) > 0 {
 		driveURL, err = attempt.IssueChannel(func(ctx context.Context, ws *websocket.Conn) {
-			a.serveDrives(ctx, tabID, driveSession, ws)
+			a.serveDrives(ctx, tabID, driveSession, ws, attempt.TraceID())
 		}, driveSession.Close)
 		if err != nil {
 			driveSession.Close()

@@ -119,6 +119,11 @@ func dialHop(req ConnectRequest, via *ssh.Client, hostKeys *HostKeyStore, policy
 		report.Checks = append(report.Checks, SSHCheck{Address: addr, Jump: jump, Stage: stage, Failure: failure})
 	}
 
+	if hostKeys == nil {
+		err := errors.New("SSH host key store is unavailable")
+		check("Host key", err.Error())
+		return nil, err
+	}
 	auths, cleanup, err := buildAuthMethods(req)
 	if err != nil {
 		failure := "Could not load SSH credentials"
@@ -135,20 +140,16 @@ func dialHop(req ConnectRequest, via *ssh.Client, hostKeys *HostKeyStore, policy
 		Auth:    auths,
 		Timeout: dialTimeout,
 	}
-	if hostKeys != nil {
-		if req.AcceptHostKeyAddress != addr {
-			req.AcceptHostKey, req.ReplaceHostKey = "", false
-		}
-		cb, algos, err := hostKeys.Callback(addr, req.AcceptHostKey, req.ReplaceHostKey)
-		if err != nil {
-			check("Host key", "Could not read trusted host keys")
-			return nil, err
-		}
-		config.HostKeyCallback = cb
-		config.HostKeyAlgorithms = algos
-	} else {
-		config.HostKeyCallback = ssh.InsecureIgnoreHostKey()
+	if req.AcceptHostKeyAddress != addr {
+		req.AcceptHostKey, req.ReplaceHostKey = "", false
 	}
+	cb, algos, err := hostKeys.Callback(addr, req.AcceptHostKey, req.ReplaceHostKey)
+	if err != nil {
+		check("Host key", "Could not read trusted host keys")
+		return nil, err
+	}
+	config.HostKeyCallback = cb
+	config.HostKeyAlgorithms = algos
 	if policy.StrictAlgorithms && !req.AllowLegacyAlgorithms {
 		applyAlgorithms(config, config.HostKeyAlgorithms)
 	} else {
@@ -403,6 +404,7 @@ func (c *ManagedConnection) StartShell(cols, rows int) error {
 	if c.startup != "" {
 		// The shell reads it as type-ahead once its prompt is up.
 		_, _ = pty.Write(encodeInput([]byte(c.startup), c.charset))
+		c.startup = ""
 	}
 	return nil
 }
@@ -484,6 +486,7 @@ func (c *ManagedConnection) Close() error {
 		_ = c.sftp.Close()
 		c.sftp = nil
 	}
+	c.startup = ""
 	c.state = StateDisconnected
 	if c.agentConn != nil {
 		_ = c.agentConn.Close()

@@ -29,10 +29,11 @@ func TestDialTimesOutOnSilentServer(t *testing.T) {
 	defer func() { handshakeTimeout = old }()
 
 	addr := ln.Addr().(*net.TCPAddr)
+	_, _, keys := newManager(t)
 	done := make(chan error, 1)
 	go func() {
 		var report SSHDiagnostic
-		_, _, err := dialSSH(ConnectRequest{Host: "127.0.0.1", Port: addr.Port, Username: "u", AuthType: "password", Password: "p"}, nil, Policy{}, &report)
+		_, _, err := dialSSH(ConnectRequest{Host: "127.0.0.1", Port: addr.Port, Username: "u", AuthType: "password", Password: "p"}, keys, Policy{}, &report)
 		done <- err
 	}()
 	select {

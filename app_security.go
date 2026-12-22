@@ -162,8 +162,8 @@ func (a *App) guard() error {
 
 // openWhileLocked lists the bindings that work on the lock screen: unlocking
 // itself, reading the settings the lock screen needs (theme), and calls that
-// only close, cancel or resize something that already exists. None of them
-// reads or changes hosts, files, passwords or security settings.
+// close, cancel or resize existing resources. Some methods enforce a
+// narrower policy internally, as documented below.
 var openWhileLocked = map[string]string{
 	"GetLockStatus":        "lock screen",
 	"LockApp":              "lock screen",
@@ -176,11 +176,10 @@ var openWhileLocked = map[string]string{
 	"GetSettings":          "the lock screen is themed before unlocking",
 	"AppVersion":           "static",
 	"CheckForUpdate":       "no local data",
-	"SetCaptureProtection": "applied at startup",
-	"GetScreenSharing":     "no local data",
-	"ClipboardWrite":       "write only, auto-clear",
+	"SetCaptureProtection": "can only enable protection while locked",
+	"GetScreenSharing":     "sharing status and app names for capture notice",
+	"ClipboardWrite":       "write only, subject to auto-clear policy",
 	"SSHDisconnect":        "closes a session",
-	"SSHStartShell":        "output is held back by the gate",
 	"SSHResizePTY":         "resize only",
 	"StopTunnel":           "closes a forward",
 	"StopRecording":        "stops a recording",
@@ -192,7 +191,7 @@ var openWhileLocked = map[string]string{
 	"RDPFileClose":         "finishes or deletes a file already started",
 	"RDPPrintFinish":       "refuses to open or print while locked, but discards",
 	"LocalParentDir":       "string manipulation",
-	"ListImportSources":    "static list",
+	"ListImportSources":    "empty until unlocked",
 }
 
 // Lock bindings

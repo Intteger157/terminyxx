@@ -7,6 +7,7 @@ import (
 
 	"terminyxx/internal/connection"
 	"terminyxx/internal/security"
+	"terminyxx/internal/store"
 )
 
 type fixedHash struct{}
@@ -62,5 +63,33 @@ func TestLockedBindings(t *testing.T) {
 		if !seen[name] {
 			t.Errorf("openWhileLocked lists %s, which is not an App method", name)
 		}
+	}
+}
+
+func TestLockedStartupRestrictions(t *testing.T) {
+	lock, err := security.NewLock(fixedHash{}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := &App{vault: store.NewVault(store.NewMemorySecrets())}
+	a.sec.lock = lock
+	if got := a.ListImportSources(); got == nil || len(got) != 0 {
+		t.Fatal("expected an empty list without local detection")
+	}
+	if !errors.Is(a.SetCaptureProtection(false), connection.ErrLocked) {
+		t.Fatal("capture protection can be disabled while locked")
+	}
+	if !errors.Is(a.SSHStartShell("tab", 80, 24), connection.ErrLocked) {
+		t.Fatal("shell start was not blocked")
+	}
+	a.vault.SetEnabled(true)
+	a.sec.cfg.Lock.Biometrics = true
+	if err := a.UnlockWithBiometrics(); err == nil || !lock.Locked() {
+		t.Fatal("cold start should require the master password")
+	}
+	a.vault.Unseal(make([]byte, 32))
+	a.shutdown(nil)
+	if a.vault.HasKey() {
+		t.Fatal("shutdown retained the vault key")
 	}
 }

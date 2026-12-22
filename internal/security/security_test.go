@@ -120,14 +120,15 @@ type memVault struct {
 	dek             []byte
 }
 
-func (m *memVault) Unseal(d []byte)       { m.dek, m.hasKey = d, true }
+func (m *memVault) Unseal(d []byte)       { m.dek, m.hasKey = append([]byte(nil), d...), true }
 func (m *memVault) Seal()                 { m.dek, m.hasKey = nil, false }
 func (m *memVault) Migrate() error        { return nil }
-func (m *memVault) Enable(d []byte) error { m.dek, m.hasKey, m.enabled = d, true, true; return nil }
+func (m *memVault) Enable(d []byte) error { m.Unseal(d); m.enabled = true; return nil }
 func (m *memVault) Disable() error {
 	if !m.hasKey {
 		return errors.New("locked")
 	}
+	m.Seal()
 	m.enabled = false
 	return nil
 }
@@ -192,5 +193,58 @@ func TestLegacyPasswordGetsVaultOnUnlock(t *testing.T) {
 	}
 	if !mv.enabled || ws.v == "" {
 		t.Fatal("existing master password did not enable the vault on unlock")
+	}
+}
+
+type failedHashSave struct{ *memHash }
+
+func (failedHashSave) Save(string) error { return errors.New("save unavailable") }
+
+func TestVaultBiometricRetentionAndLockedRewrap(t *testing.T) {
+	hs, ws := &memHash{}, &memWrap{}
+	first, _ := NewLock(hs, nil)
+	keep := true
+	attach := func(l *Lock, v *memVault) {
+		if err := l.AttachVault(v, ws, func() bool { return keep }); err != nil {
+			t.Fatal(err)
+		}
+	}
+	attach(first, &memVault{})
+	if err := first.SetPassword("", "first password"); err != nil {
+		t.Fatal(err)
+	}
+	l, _ := NewLock(hs, nil)
+	v := &memVault{}
+	attach(l, v)
+	if !l.Locked() || v.hasKey {
+		t.Fatal("cold start must be sealed")
+	}
+	if err := l.Unlock("first password"); err != nil {
+		t.Fatal(err)
+	}
+	key := string(v.dek)
+	if !l.LockNow() || !v.hasKey {
+		t.Fatal("biometric lock lost key")
+	}
+	l.UnlockVerified()
+	if l.Locked() || string(v.dek) != key {
+		t.Fatal("verified unlock lost key")
+	}
+	keep = false
+	l.LockNow()
+	oldWrap := ws.v
+	l.store = failedHashSave{hs}
+	if err := l.SetPassword("first password", "failed change"); err == nil || v.hasKey || ws.v != oldWrap {
+		t.Fatal("failed password change must restore the wrapper and seal the key")
+	}
+	l.store = hs
+	if err := l.SetPassword("first password", "next password"); err != nil {
+		t.Fatal(err)
+	}
+	if !l.Locked() || v.hasKey {
+		t.Fatal("password change left the vault open")
+	}
+	if err := l.Unlock("next password"); err != nil || string(v.dek) != key {
+		t.Fatal("rewrap did not preserve the key")
 	}
 }

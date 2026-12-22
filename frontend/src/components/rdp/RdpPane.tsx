@@ -268,8 +268,8 @@ export function RdpPane({
               if (cancelled) return;
               try {
                 ui.current?.invokeExtension(rdp.driveReply(r));
-              } catch (e) {
-                if (!cancelled) console.warn('[drives] reply refused', r, e);
+              } catch {
+                if (!cancelled) console.warn('[drives] reply refused', Number(r.id), Number(r.status));
               }
             },
             (deviceId, accepted) => {

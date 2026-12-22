@@ -10,8 +10,11 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/asn1"
+	"encoding/binary"
 	"errors"
+	"fmt"
 	"io"
+	"log"
 	"math/big"
 	"net"
 	"net/http"
@@ -89,18 +92,32 @@ func TestConnectionConfirm(t *testing.T) {
 // with a self-signed certificate and echoes everything after that.
 func fakeServer(t *testing.T) (host string, port int) {
 	t.Helper()
-	key, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	return serveCertificates(t, nil, testCertificate(t, time.Now().Add(time.Hour)))
+}
+
+func testCertificate(t *testing.T, expires time.Time) tls.Certificate {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
 	tmpl := &x509.Certificate{
 		SerialNumber: big.NewInt(1),
 		Subject:      pkix.Name{CommonName: "rdp-test"},
-		NotBefore:    time.Now().Add(-time.Hour),
-		NotAfter:     time.Now().Add(time.Hour),
+		NotBefore:    expires.Add(-2 * time.Hour),
+		NotAfter:     expires,
 	}
 	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
 	if err != nil {
 		t.Fatal(err)
 	}
-	cfg := &tls.Config{Certificates: []tls.Certificate{{Certificate: [][]byte{der}, PrivateKey: key}}}
+	return tls.Certificate{Certificate: [][]byte{der}, PrivateKey: key}
+}
+
+// Serve successive certificates at one endpoint. Report application bytes
+// received inside TLS on each connection, excluding the X.224 handshake.
+func serveCertificates(t *testing.T, counts chan<- int64, certs ...tls.Certificate) (string, int) {
+	t.Helper()
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -112,6 +129,10 @@ func fakeServer(t *testing.T) (host string, port int) {
 			if err != nil {
 				return
 			}
+			cfg := &tls.Config{MinVersion: tls.VersionTLS12, Certificates: certs[:1]}
+			if len(certs) > 1 {
+				certs = certs[1:]
+			}
 			go func(c net.Conn) {
 				defer c.Close()
 				if _, err := readTPKT(c); err != nil {
@@ -122,7 +143,10 @@ func fakeServer(t *testing.T) (host string, port int) {
 					return
 				}
 				tc := tls.Server(c, cfg)
-				_, _ = io.Copy(tc, tc)
+				n, _ := io.Copy(tc, tc)
+				if counts != nil {
+					counts <- n
+				}
 			}(c)
 		}
 	}()
@@ -404,5 +428,187 @@ func TestTrustStoreListRemove(t *testing.T) {
 	}
 	if err := s.Remove("old.lan:3389"); err == nil {
 		t.Fatal("removing a missing entry succeeded")
+	}
+}
+
+func TestCertificateChangedAfterProbeStopsRelay(t *testing.T) {
+	counts := make(chan int64, 2)
+	cert := func() tls.Certificate { return testCertificate(t, time.Now().Add(time.Hour)) }
+	host, port := serveCertificates(t, counts, cert(), cert())
+	dest := net.JoinHostPort(host, strconv.Itoa(port))
+	trust := NewTrustStore(filepath.Join(t.TempDir(), "certs"))
+	g := New(trust)
+	defer g.Shutdown()
+	chain, err := Probe(t.Context(), host, port)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fp := Fingerprint(chain[0])
+	if err := trust.Trust(dest, fp, chain[0]); err != nil {
+		t.Fatal(err)
+	}
+	if err := trust.Check(dest, host, chain); err != nil {
+		t.Fatal(err)
+	}
+	endpoint, token, err := g.Begin(t.Context(), "tab").Issue(host, port)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ws := dialWS(t, endpoint)
+	defer ws.Close()
+	sendRequest(t, ws, token)
+	// Queue a synthetic record before the server replies. Even queued bytes
+	// must stay local when the working TLS certificate changed.
+	if err := ws.WriteMessage(websocket.BinaryMessage, []byte("synthetic record")); err != nil {
+		t.Fatal(err)
+	}
+	response := readPDU(t, ws)
+	if response.Error.Code != errUntrusted || len(response.ServerCertChain) != 0 ||
+		!strings.HasPrefix(g.LastError("tab"), "RDPCERT_CHANGED|") {
+		t.Fatal("expected changed certificate refusal")
+	}
+	for range 2 {
+		select {
+		case n := <-counts:
+			if n != 0 {
+				t.Fatal("application data reached untrusted server")
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("TLS connection not closed")
+		}
+	}
+	if saved, ok := trust.Lookup(dest); !ok || saved != fp {
+		t.Fatal("stored fingerprint changed")
+	}
+}
+
+func TestExplicitTrustOfExpiredCertificate(t *testing.T) {
+	host, port := serveCertificates(t, nil, testCertificate(t, time.Now().Add(-time.Hour)))
+	dest := net.JoinHostPort(host, strconv.Itoa(port))
+	trust := NewTrustStore(filepath.Join(t.TempDir(), "certs"))
+	chain, err := Probe(t.Context(), host, port)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ue *UntrustedError
+	if !errors.As(trust.Check(dest, host, chain), &ue) || !ue.NotAfter.Before(time.Now()) {
+		t.Fatal("unknown expired certificate must require approval")
+	}
+	if err := trust.Trust(dest, ue.Fingerprint, ue.Cert); err != nil {
+		t.Fatal(err)
+	}
+	if err := trust.Check(dest, host, chain); err != nil {
+		t.Fatal(err)
+	}
+	if trust.Check("other:3389", host, chain) == nil {
+		t.Fatal("trust crossed destinations")
+	}
+	g := New(trust)
+	defer g.Shutdown()
+	endpoint, token, err := g.Begin(t.Context(), "tab").Issue(host, port)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp := roundTrip(t, endpoint, token); resp.Error.Code != 0 || len(resp.ServerCertChain) != 1 {
+		t.Fatal("explicitly trusted expired certificate rejected")
+	}
+}
+
+func TestGatewayTicketBoundaries(t *testing.T) {
+	const origin = "http://wails.localhost"
+	g := New(nil, origin)
+	defer g.Shutdown()
+	a := g.Begin(t.Context(), "tab")
+	main, _, err := a.Issue("127.0.0.1", 3389)
+	if err != nil {
+		t.Fatal(err)
+	}
+	side, err := a.IssueChannel(func(context.Context, *websocket.Conn) { t.Error("unauthorized handler") }, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	deny := func(endpoint string, h http.Header, status int) {
+		t.Helper()
+		ws, r, err := websocket.DefaultDialer.Dial(endpoint, h)
+		if ws != nil {
+			ws.Close()
+		}
+		if err == nil || r == nil || r.StatusCode != status {
+			t.Fatalf("expected HTTP %d", status)
+		}
+	}
+	for _, endpoint := range []string{main, side} {
+		deny(strings.Split(endpoint, "?")[0], nil, 401)
+		deny(endpoint, http.Header{"Origin": {"https://example.invalid"}}, 403)
+		deny(endpoint, http.Header{"Origin": {origin, origin}}, 403)
+	}
+	deny(strings.Replace(main, "/rdp?", "/channel?", 1), nil, 401)
+	deny(strings.Replace(side, "/channel?", "/rdp?", 1), nil, 401)
+	g.mu.Lock()
+	if len(g.tickets) != 1 || len(g.chTickets) != 1 {
+		t.Error("invalid origin or wrong channel consumed a ticket")
+	}
+	for _, v := range g.tickets {
+		v.expires = time.Now().Add(-time.Second)
+	}
+	for _, v := range g.chTickets {
+		v.expires = time.Now().Add(-time.Second)
+	}
+	g.mu.Unlock()
+	deny(main, nil, 401)
+	deny(side, nil, 401)
+	b := g.Begin(t.Context(), "other")
+	main, _, err = b.Issue("127.0.0.1", 3389)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ws := dialWS(t, main)
+	defer ws.Close()
+	sendRequest(t, ws, "incorrect")
+	_ = ws.SetReadDeadline(time.Now().Add(5 * time.Second))
+	if _, _, err := ws.ReadMessage(); err == nil || g.LastError("other") != "invalid RDP connection ticket" {
+		t.Fatal("bad proxy auth was not rejected")
+	}
+	deny(main, nil, 401)
+	b.Close()
+	if g.LastError("other") != "" {
+		t.Fatal("error retained after close")
+	}
+}
+
+func TestSignInTraceMetadataOnly(t *testing.T) {
+	var out bytes.Buffer
+	tr := signInTracer{logger: log.New(&out, "", 0), dir: "test", id: 37}
+	token := func(kind byte, offsets ...int) []byte {
+		b := make([]byte, 88)
+		copy(b, "NTLMSSP\x00")
+		b[8] = kind
+		for _, off := range offsets {
+			value := "private-marker"
+			binary.LittleEndian.PutUint16(b[off:], uint16(len(value)))
+			binary.LittleEndian.PutUint32(b[off+4:], uint32(len(b)))
+			b = append(b, value...)
+		}
+		return b
+	}
+	b, err := asn1.Marshal(tsRequest{Version: 6, NegoTokens: []negoData{{token(2, 12)}, {token(3, 28, 36, 44)}}, AuthInfo: []byte("private-marker"), ErrorCode: 0xC000006D})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tr.feed(b[:12])
+	tr.feed(b[12:])
+	tr.feed([]byte("private-marker"))
+	if !tr.done || tr.buf != nil {
+		t.Fatal("trace buffer retained")
+	}
+	for _, bad := range []string{"private-marker", fmt.Sprintf("% x", b[:12]), "user=", "domain=", "workstation=", "target="} {
+		if strings.Contains(out.String(), bad) {
+			t.Fatal("private protocol field in trace")
+		}
+	}
+	for _, want := range []string{"session=37", "NTLM CHALLENGE", "NTLM AUTHENTICATE", "authInfo=14B", "0xC000006D", "unparsable"} {
+		if !strings.Contains(out.String(), want) {
+			t.Errorf("missing %s", want)
+		}
 	}
 }

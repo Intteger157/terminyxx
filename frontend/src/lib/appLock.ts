@@ -93,6 +93,10 @@ export function markActive(): void {
   lastActivity = Date.now();
 }
 
+export function isAppLocked(): boolean {
+  return !state.ready || state.locked;
+}
+
 export function useAppLock(): LockState {
   return useSyncExternalStore(
     (l) => {

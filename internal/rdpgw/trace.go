@@ -7,14 +7,10 @@ import (
 	"log"
 	"os"
 	"strings"
-	"unicode/utf16"
 )
 
-// Sign-in tracing for diagnosing NLA failures. With TERMINYXX_RDP_TRACE=1
-// the gateway logs the CredSSP and NTLM messages it relays (it terminates
-// TLS, so it sees them in the clear): message types, flags, user and domain
-// names, field sizes, whether a MIC is present, and the server's errorCode.
-// Never the password, hashes or responses.
+// Trace only structured sign-in metadata. Protocol bytes, identity fields
+// and decoder errors may contain private data.
 var traceEnabled = os.Getenv("TERMINYXX_RDP_TRACE") == "1"
 
 // tsRequest is the CredSSP TSRequest (MS-CSSP 2.2.1).
@@ -34,46 +30,50 @@ type negoData struct {
 // signInTracer buffers one direction of the stream until the CredSSP
 // exchange is over (the first TPKT packet).
 type signInTracer struct {
-	dir  string
-	buf  []byte
-	done bool
+	logger *log.Logger
+	id     uint64
+	dir    string
+	buf    []byte
+	done   bool
 }
 
 func (t *signInTracer) feed(b []byte) {
-	if !traceEnabled || t.done {
+	if t.logger == nil || t.done {
 		return
 	}
-	head := b
-	if len(head) > 12 {
-		head = head[:12]
-	}
-	log.Printf("rdptrace %s: chunk %dB starts % x", t.dir, len(b), head)
+	t.logger.Printf("rdptrace session=%d %s: chunk %dB", t.id, t.dir, len(b))
 	t.buf = append(t.buf, b...)
 	for len(t.buf) > 0 {
 		if t.buf[0] == 0x03 { // TPKT: CredSSP is over
-			log.Printf("rdptrace %s: CredSSP finished, RDP data follows", t.dir)
-			t.done = true
-			t.buf = nil
+			t.logger.Printf("rdptrace session=%d %s: CredSSP finished, RDP data follows", t.id, t.dir)
+			t.finish()
 			return
 		}
 		n, err := derLength(t.buf)
 		if err != nil {
-			log.Printf("rdptrace %s: unparsable data (%d bytes): %v", t.dir, len(t.buf), err)
-			t.done = true
+			t.logger.Printf("rdptrace session=%d %s: unparsable data (%d bytes)", t.id, t.dir, len(t.buf))
+			t.finish()
 			return
 		}
 		if n == 0 || len(t.buf) < n {
 			return
 		}
-		log.Printf("rdptrace %s: %s", t.dir, describeTSRequest(t.buf[:n]))
+		t.logger.Printf("rdptrace session=%d %s: %s", t.id, t.dir, describeTSRequest(t.buf[:n]))
+		clear(t.buf[:n])
 		t.buf = t.buf[n:]
 	}
+}
+
+func (t *signInTracer) finish() {
+	clear(t.buf)
+	t.buf = nil
+	t.done = true
 }
 
 func describeTSRequest(b []byte) string {
 	var r tsRequest
 	if _, err := asn1.Unmarshal(b, &r); err != nil {
-		return fmt.Sprintf("TSRequest decode error: %v", err)
+		return "TSRequest decode error"
 	}
 	parts := []string{fmt.Sprintf("TSRequest v%d", r.Version)}
 	for _, n := range r.NegoTokens {
@@ -102,27 +102,7 @@ func describeNTLM(tok []byte) string {
 		return fmt.Sprintf("non-NTLM token %dB", len(tok))
 	}
 	le := binary.LittleEndian
-	secbuf := func(off int) (int, int) {
-		if len(tok) < off+8 {
-			return 0, 0
-		}
-		return int(le.Uint16(tok[off:])), int(le.Uint32(tok[off+4:]))
-	}
-	str := func(off int, unicode bool) string {
-		l, o := secbuf(off)
-		if l == 0 || o+l > len(tok) {
-			return ""
-		}
-		raw := tok[o : o+l]
-		if !unicode {
-			return string(raw)
-		}
-		u := make([]uint16, len(raw)/2)
-		for i := range u {
-			u[i] = le.Uint16(raw[2*i:])
-		}
-		return string(utf16.Decode(u))
-	}
+	fieldLen := func(off int) int { return int(le.Uint16(tok[off:])) }
 	switch le.Uint32(tok[8:]) {
 	case 1:
 		var flags uint32
@@ -135,17 +115,12 @@ func describeNTLM(tok []byte) string {
 			return "NTLM CHALLENGE (short)"
 		}
 		flags := le.Uint32(tok[20:])
-		tiLen, _ := secbuf(40)
-		return fmt.Sprintf("NTLM CHALLENGE flags=0x%08X target=%q targetInfo=%dB", flags, str(12, flags&1 != 0), tiLen)
+		return fmt.Sprintf("NTLM CHALLENGE flags=0x%08X targetInfo=%dB", flags, fieldLen(40))
 	case 3:
 		if len(tok) < 64 {
 			return "NTLM AUTHENTICATE (short)"
 		}
 		flags := le.Uint32(tok[60:])
-		unicode := flags&1 != 0
-		lmLen, _ := secbuf(12)
-		ntLen, _ := secbuf(20)
-		keyLen, _ := secbuf(52)
 		mic := "absent"
 		if len(tok) >= 88 {
 			mic = "zero"
@@ -156,8 +131,8 @@ func describeNTLM(tok []byte) string {
 				}
 			}
 		}
-		return fmt.Sprintf("NTLM AUTHENTICATE flags=0x%08X user=%q domain=%q workstation=%q lm=%dB nt=%dB sessionKey=%dB mic=%s",
-			flags, str(36, unicode), str(28, unicode), str(44, unicode), lmLen, ntLen, keyLen, mic)
+		return fmt.Sprintf("NTLM AUTHENTICATE flags=0x%08X lm=%dB nt=%dB sessionKey=%dB mic=%s",
+			flags, fieldLen(12), fieldLen(20), fieldLen(52), mic)
 	}
 	return "NTLM unknown message"
 }

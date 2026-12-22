@@ -127,6 +127,7 @@ func (v *Vault) Disable() error {
 	if err := v.rewrite(false); err != nil {
 		return err
 	}
+	v.wipe()
 	v.enabled = false
 	v.migrated = false
 	return nil
@@ -214,6 +215,7 @@ func (v *Vault) open(key, raw string) (string, error) {
 	if err != nil {
 		return "", errors.New("stored password could not be decrypted")
 	}
+	defer clear(pt)
 	return string(pt), nil
 }
 

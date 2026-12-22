@@ -60,6 +60,9 @@ type ticket struct {
 	proxyAuth string
 }
 
+// A local sequence number correlates logs without exposing tab IDs or tickets.
+var traceSequence atomic.Uint64
+
 // Attempt identifies a connection from its certificate probe through relay.
 // Replacing or closing an attempt cancels its context.
 type Attempt struct {
@@ -68,6 +71,7 @@ type Attempt struct {
 	ctx          context.Context
 	cancel       context.CancelFunc
 	driveCleanup func()
+	traceID      uint64
 	relayIssued  bool
 	driveIssued  bool
 }
@@ -183,7 +187,7 @@ func (g *Gateway) ensureListening() (string, error) {
 // Begin registers the attempt before the certificate probe can start.
 func (g *Gateway) Begin(parent context.Context, id string) *Attempt {
 	ctx, cancel := context.WithCancel(parent)
-	a := &Attempt{g: g, id: id, ctx: ctx, cancel: cancel}
+	a := &Attempt{g: g, id: id, traceID: traceSequence.Add(1), ctx: ctx, cancel: cancel}
 	g.mu.Lock()
 	old := g.closeLocked(id)
 	if g.stopped {
@@ -195,6 +199,8 @@ func (g *Gateway) Begin(parent context.Context, id string) *Attempt {
 	old.close()
 	return a
 }
+
+func (a *Attempt) TraceID() uint64 { return a.traceID }
 
 func (a *Attempt) Context() context.Context { return a.ctx }
 
@@ -374,7 +380,7 @@ func dialServer(ctx context.Context, host string, port int, x224 []byte) (*tls.C
 		// The chain is checked against the trust store right after the
 		// handshake (TrustStore.Check), since RDP servers are usually
 		// self-signed.
-		InsecureSkipVerify: true, //nolint:gosec
+		InsecureSkipVerify: true,
 		MinVersion:         tls.VersionTLS12,
 		// Windows' RDP server completes a TLS 1.3 handshake and then sends
 		// an internal_error alert, so CredSSP never starts (it logs a
@@ -442,7 +448,7 @@ func (g *Gateway) serveWS(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := g.session(ws, t, l, req); err != nil && !errors.Is(err, context.Canceled) {
-		log.Printf("rdpgw: %v", err)
+		log.Printf("rdpgw session=%d: failed (%T)", a.traceID, err)
 	}
 }
 
@@ -512,6 +518,9 @@ func (g *Gateway) session(ws *websocket.Conn, t *ticket, l *liveSession, req *pd
 			return err
 		}
 		a.setErr(e)
+		if traceEnabled {
+			log.Printf("rdptrace session=%d: rejected code=%d", a.traceID, code)
+		}
 		_ = ws.WriteMessage(websocket.BinaryMessage, encodeError(pduError{Code: code}))
 		return e
 	}
@@ -566,18 +575,26 @@ func (g *Gateway) session(ws *websocket.Conn, t *ticket, l *liveSession, req *pd
 	if err := ws.WriteMessage(websocket.BinaryMessage, out); err != nil {
 		return err
 	}
-	relay(ws, conn, l)
+	relay(ws, conn, l, a.traceID)
 	return nil
 }
 
 // relay copies the RDP stream both ways until either side closes.
-func relay(ws *websocket.Conn, conn net.Conn, l *liveSession) {
+func relay(ws *websocket.Conn, conn net.Conn, l *liveSession, id uint64) {
 	start := time.Now()
 	if traceEnabled {
-		log.Printf("rdptrace: relay started")
+		log.Printf("rdptrace session=%d: relay started", id)
+		defer func() {
+			log.Printf("rdptrace session=%d: relay ended up=%d down=%d elapsed=%v", id, l.up.Load(), l.down.Load(), time.Since(start))
+		}()
 	}
-	up := &signInTracer{dir: "client->server"}
-	down := &signInTracer{dir: "server->client"}
+	up := &signInTracer{id: id, dir: "client->server"}
+	down := &signInTracer{id: id, dir: "server->client"}
+	if traceEnabled {
+		up.logger, down.logger = log.Default(), log.Default()
+	}
+	defer up.finish()
+	defer down.finish()
 	done := make(chan struct{}, 2)
 	go func() {
 		defer func() { done <- struct{}{} }()
@@ -585,13 +602,13 @@ func relay(ws *websocket.Conn, conn net.Conn, l *liveSession) {
 			mt, data, err := ws.ReadMessage()
 			if err != nil {
 				if traceEnabled {
-					log.Printf("rdptrace client->server: websocket ended after %v: %v", time.Since(start), err)
+					log.Printf("rdptrace session=%d client->server: websocket ended after %v (%T)", id, time.Since(start), err)
 				}
 				return
 			}
 			if mt != websocket.BinaryMessage {
 				if traceEnabled {
-					log.Printf("rdptrace client->server: ignored message type %d (%dB)", mt, len(data))
+					log.Printf("rdptrace session=%d client->server: ignored non-binary message (%dB)", id, len(data))
 				}
 				continue
 			}
@@ -622,7 +639,7 @@ func relay(ws *websocket.Conn, conn net.Conn, l *liveSession) {
 			}
 			if err != nil {
 				if traceEnabled && !down.done {
-					log.Printf("rdptrace server->client: connection ended during sign-in after %v: %v", time.Since(start), err)
+					log.Printf("rdptrace session=%d server->client: connection ended during sign-in after %v (%T)", id, time.Since(start), err)
 				}
 				_ = ws.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(websocket.CloseNormalClosure, ""), time.Now().Add(time.Second))
 				return

@@ -7,6 +7,7 @@ import { ClipboardPaste, Copy, Eraser, MouseOff, TextSelect } from 'lucide-react
 import { useContextMenu } from '../ui/ContextMenu';
 import type { MenuEntry } from '../ui/ContextMenu';
 import { EventsOn } from '../../../wailsjs/runtime/runtime';
+import { useAppLock } from '../../lib/appLock';
 import { inputTargets } from '../../lib/broadcast';
 import { OpenURL, SSHResizePTY, SSHStartShell, SSHWriteInput } from '../../../wailsjs/go/main/App';
 import { fontStack, getSettings, subscribeSettings } from '../../lib/settings';
@@ -44,6 +45,7 @@ export function XTermWrapper({ connectionId, visible, focused, connected, menuEx
   const containerRef = useRef<HTMLDivElement>(null);
   const termRef = useRef<Terminal | null>(null);
   const fitRef = useRef<FitAddon | null>(null);
+  const { locked } = useAppLock();
   const startedOnce = useRef(false);
   const droppedOnce = useRef(false);
   const copyPasteRef = useRef<{ copy: () => boolean; paste: () => void; term: Terminal } | null>(null);
@@ -274,7 +276,7 @@ export function XTermWrapper({ connectionId, visible, focused, connected, menuEx
       if (startedOnce.current) droppedOnce.current = true;
       return;
     }
-    if (!term) return;
+    if (!term || locked) return;
     try {
       fitRef.current?.fit();
     } catch {
@@ -289,6 +291,8 @@ export function XTermWrapper({ connectionId, visible, focused, connected, menuEx
           if (termRef.current === term) SSHResizePTY(connectionId, term.cols, term.rows).catch(() => {});
         })
         .catch((err) => {
+          // An unlock re-runs this effect. StartShell is idempotent.
+          if (String(err) === 'app is locked' || termRef.current !== term) return;
           term.write(`\r\n\x1b[31mFailed to start shell: ${err}\x1b[0m\r\n`);
         });
     };
@@ -307,7 +311,7 @@ export function XTermWrapper({ connectionId, visible, focused, connected, menuEx
       startShell();
     });
     return () => { cancelled = true; };
-  }, [connected, connectionId]);
+  }, [connected, connectionId, locked]);
 
   // The host's theme can change while it is open (edited in the host dialog).
   const firstTheme = useRef(true);

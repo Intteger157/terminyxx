@@ -1,4 +1,5 @@
 import { useSyncExternalStore } from 'react';
+import { isAppLocked } from './appLock';
 import { GetScreenSharing, SetCaptureProtection } from '../../wailsjs/go/main/App';
 import { EventsOn } from '../../wailsjs/runtime/runtime';
 import { getSettings, subscribeSettings } from './settings';
@@ -31,7 +32,7 @@ function set(patch: Partial<CaptureProtectionState>) {
 }
 
 async function apply() {
-  const on = getSettings().security.hideFromCapture;
+  const on = isAppLocked() || getSettings().security.hideFromCapture;
   if (on === applied) return;
   applied = on;
   set({ enabled: on, error: null });
@@ -52,6 +53,7 @@ export function initCaptureProtection(): void {
   if (started) return;
   started = true;
   void apply();
+  EventsOn('app:lock', () => void apply());
   subscribeSettings(() => void apply());
   EventsOn('capture:sharing', onSharing);
   GetScreenSharing().then(onSharing).catch(() => {});

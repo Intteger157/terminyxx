@@ -139,6 +139,9 @@ func (a *App) shutdown(ctx context.Context) {
 	if a.files != nil {
 		a.files.AbortAll()
 	}
+	if a.vault != nil {
+		a.vault.Seal()
+	}
 	if a.data != nil {
 		_ = a.data.Close()
 	}
@@ -588,6 +591,9 @@ func (a *App) SSHDisconnect(id string) error {
 // SSHStartShell opens the PTY; the terminal calls it once it is listening
 // for output, and again on remount (then it only resizes).
 func (a *App) SSHStartShell(id string, cols, rows int) error {
+	if err := a.guard(); err != nil {
+		return err
+	}
 	return a.connMgr.StartShell(id, cols, rows)
 }
 
@@ -904,6 +910,11 @@ func (a *App) SaveSettings(value string) error {
 // sharing (true) or allows it again (false). The frontend calls it on startup
 // and whenever the "Hide from screen sharing" setting changes.
 func (a *App) SetCaptureProtection(enabled bool) error {
+	if !enabled {
+		if err := a.guard(); err != nil {
+			return err
+		}
+	}
 	return capture.SetProtected(enabled)
 }
 
@@ -996,6 +1007,9 @@ func (a *App) MoveItem(kind, id, parentID string, index int) error {
 // ListImportSources lists the clients hosts can be imported from on this
 // OS, those found on this computer first.
 func (a *App) ListImportSources() []importers.SourceInfo {
+	if a.guard() != nil {
+		return []importers.SourceInfo{}
+	}
 	return importers.List()
 }
 

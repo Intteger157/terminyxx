@@ -58,7 +58,7 @@ func tcpInfo(conn net.Conn) string {
 			(*byte)(unsafe.Pointer(&info)), uint32(unsafe.Sizeof(info)), &n, nil, 0)
 	})
 	if ioErr != nil {
-		return "tcp_info_error=" + ioErr.Error()
+		return "tcp_info_error=true"
 	}
 	return fmt.Sprintf("snd_wnd=%d in_flight=%d cwnd=%d rtt=%dus retrans_bytes=%d fast_retrans=%d timeouts=%d dupacks=%d",
 		info.SndWnd, info.BytesInFlight, info.Cwnd, info.RttUs, info.BytesRetrans, info.FastRetrans, info.TimeoutEpisodes, info.DupAcksIn)

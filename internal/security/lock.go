@@ -42,6 +42,7 @@ type WrapStore interface {
 }
 
 // SecretVault is the encrypted password storage the master password guards.
+// Unseal and Enable must copy the supplied key before returning.
 type SecretVault interface {
 	Unseal(dek []byte)
 	Seal()
@@ -150,6 +151,7 @@ func (l *Lock) openVault(password string) error {
 		if err != nil {
 			return err
 		}
+		defer clear(dek)
 		l.vault.Unseal(dek)
 		if err := l.vault.Migrate(); err != nil {
 			l.vault.Seal()
@@ -167,6 +169,7 @@ func (l *Lock) enableVault(password string) error {
 	if err != nil {
 		return err
 	}
+	defer clear(dek)
 	blob, err := wrapDEK(password, dek)
 	if err != nil {
 		return err
@@ -275,16 +278,7 @@ func (l *Lock) SetPassword(current, next string) error {
 			return err
 		}
 	}
-	oldWrap := l.wrap
-	if err := l.updateVault(current, next); err != nil {
-		l.mu.Unlock()
-		return err
-	}
-	if err := l.store.Save(hash); err != nil {
-		// Put the vault back the way it was.
-		if l.vault != nil {
-			l.rollbackVault(current, next, oldWrap)
-		}
+	if err := l.savePassword(current, next, hash); err != nil {
 		l.mu.Unlock()
 		return err
 	}
@@ -296,6 +290,25 @@ func (l *Lock) SetPassword(current, next string) error {
 	l.mu.Unlock()
 	if wasLocked && hash == "" {
 		l.notify(false)
+	}
+	return nil
+}
+
+// savePassword runs under l.mu. Changing a password while locked can
+// temporarily load the key. Restore the sealed state even on rollback.
+func (l *Lock) savePassword(current, next, hash string) error {
+	if l.locked && l.vault != nil && (l.keepKey == nil || !l.keepKey()) {
+		defer l.vault.Seal()
+	}
+	oldWrap := l.wrap
+	if err := l.updateVault(current, next); err != nil {
+		return err
+	}
+	if err := l.store.Save(hash); err != nil {
+		if l.vault != nil {
+			l.rollbackVault(current, next, oldWrap)
+		}
+		return err
 	}
 	return nil
 }
@@ -315,6 +328,7 @@ func (l *Lock) updateVault(current, next string) error {
 		if err != nil {
 			return err
 		}
+		defer clear(dek)
 		l.vault.Unseal(dek)
 		if err := l.vault.Disable(); err != nil {
 			return err
@@ -331,6 +345,7 @@ func (l *Lock) updateVault(current, next string) error {
 		if err != nil {
 			return err
 		}
+		defer clear(dek)
 		blob, err := wrapDEK(next, dek)
 		if err != nil {
 			return err
@@ -349,6 +364,7 @@ func (l *Lock) rollbackVault(current, next, oldWrap string) {
 	switch {
 	case next == "" && oldWrap != "":
 		if dek, err := unwrapDEK(current, oldWrap); err == nil {
+			defer clear(dek)
 			_ = l.vault.Enable(dek)
 			_ = l.wraps.SaveWrap(oldWrap)
 			l.wrap = oldWrap
@@ -375,6 +391,7 @@ func hashPassword(password string) (string, error) {
 		return "", err
 	}
 	key := argon2.IDKey([]byte(password), salt, argonTime, argonMemory, argonThreads, argonKeyLen)
+	defer clear(key)
 	b64 := base64.RawStdEncoding
 	return fmt.Sprintf("$argon2id$v=%d$m=%d,t=%d,p=%d$%s$%s",
 		argon2.Version, argonMemory, argonTime, argonThreads, b64.EncodeToString(salt), b64.EncodeToString(key)), nil
@@ -402,5 +419,7 @@ func verifyHash(encoded, password string) (bool, error) {
 		return false, errors.New("corrupt password hash")
 	}
 	got := argon2.IDKey([]byte(password), salt, t, m, p, uint32(len(want)))
+	defer clear(got)
+	defer clear(want)
 	return subtle.ConstantTimeCompare(got, want) == 1, nil
 }

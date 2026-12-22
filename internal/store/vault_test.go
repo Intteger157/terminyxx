@@ -89,7 +89,11 @@ func TestVaultSealsAndOpens(t *testing.T) {
 		t.Fatal("new value written in plain text while enabled")
 	}
 
+	oldKey := v.dek
 	must(t, v.Disable())
+	if v.HasKey() || oldKey[0] != 0 {
+		t.Fatal("disabled vault retained key material")
+	}
 	if raw, _ := inner.Get("ssh:a"); raw != "new" {
 		t.Fatalf("Disable must open values: %q", raw)
 	}

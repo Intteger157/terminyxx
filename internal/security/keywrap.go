@@ -34,7 +34,9 @@ func wrapDEK(password string, dek []byte) (string, error) {
 	if _, err := rand.Read(salt); err != nil {
 		return "", err
 	}
-	b, err := aes.NewCipher(kek(password, salt))
+	key := kek(password, salt)
+	defer clear(key)
+	b, err := aes.NewCipher(key)
 	if err != nil {
 		return "", err
 	}
@@ -62,7 +64,9 @@ func unwrapDEK(password, blob string) ([]byte, error) {
 	if err1 != nil || err2 != nil {
 		return nil, errBadWrap
 	}
-	b, err := aes.NewCipher(kek(password, salt))
+	key := kek(password, salt)
+	defer clear(key)
+	b, err := aes.NewCipher(key)
 	if err != nil {
 		return nil, err
 	}

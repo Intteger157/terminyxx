@@ -282,3 +282,22 @@ func (c *chunkReader) Read(b []byte) (int, error) {
 }
 
 var errEOF = errors.New("EOF")
+
+func TestMissingHostKeyStoreFailsBeforeCredentials(t *testing.T) {
+	m := NewConnectionManager(newRecorder(), nil)
+	defer m.CloseAll()
+	req := ConnectRequest{ID: "test", Host: "target.invalid", AuthType: "key", KeyPath: "missing", AcceptHostKey: "ignored", ReplaceHostKey: true}
+	for _, jump := range []bool{false, true} {
+		addr := "target.invalid:22"
+		if jump {
+			req.Jump = []ConnectRequest{{Host: "hop.invalid", AuthType: "key", KeyPath: "missing"}}
+			addr = "hop.invalid:22"
+		}
+		req.AcceptHostKeyAddress = addr
+		report, err := m.ConnectWithDiagnostic(req)
+		if err == nil || len(report.Checks) != 1 || report.Checks[0].Stage != "Host key" ||
+			report.Checks[0].Address != addr || report.Checks[0].Jump != jump || report.Checks[0].Failure != err.Error() {
+			t.Fatalf("missing store at %s: %v, %+v", addr, err, report)
+		}
+	}
+}

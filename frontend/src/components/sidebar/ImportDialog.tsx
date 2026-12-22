@@ -4,6 +4,7 @@ import { Modal, errorText } from '../ui/Dialogs';
 import { Toggle } from '../terminal/ConnectDialog';
 import type { RDPProfile, SSHProfile } from '../../types';
 import type { ImportHop } from '../../lib/importJumps';
+import { useAppLock } from '../../lib/appLock';
 import { ListImportSources, PickImportPaths, ReadImport } from '../../../wailsjs/go/main/App';
 
 export interface ImportItem {
@@ -99,14 +100,19 @@ export function ImportDialog({ existingSSH, existingRDP, onClose, onImport }: Im
     [isDuplicate]
   );
 
+  const { locked } = useAppLock();
   useEffect(() => {
+    if (locked || sources !== null) return;
+    let cancelled = false;
     ListImportSources().then((list) => {
+      if (cancelled || !list.length) return;
       setSources(list);
       const first = list.find((s) => s.detected) ?? list[0];
       if (first) selectSource(first);
     });
+    return () => { cancelled = true; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [locked, sources]);
 
   const selectSource = (s: SourceInfo) => {
     setSourceId(s.id);

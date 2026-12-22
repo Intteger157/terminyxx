@@ -10,6 +10,7 @@ const TRY_AGAIN_LATER = 1013;
 
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
+const traceOperations = new Set(['create', 'rename', 'close', 'read', 'write', 'stat', 'list', 'volume', 'setBasic', 'setSize', 'setDelete', 'reset', 'note']);
 
 /**
  * Serves the shared folders of one built-in RDP session. Every filesystem
@@ -27,7 +28,7 @@ export class DriveChannel {
   private ws: WebSocket;
   private queue: ArrayBuffer[] = [];
   private queuedBytes = 0;
-  private pending = new Map<number, { op: string; path?: string; at: number; warned: boolean }>();
+  private pending = new Map<number, { op: string; at: number; warned: boolean }>();
   private closed = false;
   private watchdog: number;
   private lastRequest = performance.now();
@@ -81,8 +82,8 @@ export class DriveChannel {
       return;
     }
     if (req.id) {
-      const path = 'path' in req ? req.path : undefined;
-      this.pending.set(req.id, { op: req.op, path, at: performance.now(), warned: false });
+      const op = traceOperations.has(req.op) ? req.op : 'unknown';
+      this.pending.set(req.id, { op, at: performance.now(), warned: false });
     }
     const msg = new Uint8Array(size);
     new DataView(msg.buffer).setUint32(0, head.length, true);
@@ -109,7 +110,7 @@ export class DriveChannel {
     if (buf.byteLength > 4 + n) r.data = new Uint8Array(buf, 4 + n);
     const p = this.pending.get(r.id);
     this.pending.delete(r.id);
-    if (p?.warned) console.warn(`[drives] ${p.op} ${p.path ?? ''} answered after ${Math.round(performance.now() - p.at)} ms`);
+    if (p?.warned) console.warn(`[drives] request ${Number(r.id)} (${p.op}) answered after ${Math.round(performance.now() - p.at)} ms`);
     this.reply(r);
   }
 
@@ -140,7 +141,7 @@ export class DriveChannel {
     for (const [id, p] of this.pending) {
       if (!p.warned && now - p.at > SLOW_MS) {
         p.warned = true;
-        console.warn(`[drives] request ${id} (${p.op} ${p.path ?? ''}) unanswered for ${Math.round(now - p.at)} ms; ${this.pending.size} pending`);
+        console.warn(`[drives] request ${Number(id)} (${p.op}) unanswered for ${Math.round(now - p.at)} ms; ${this.pending.size} pending`);
       }
     }
   }
