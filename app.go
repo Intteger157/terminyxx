@@ -23,6 +23,7 @@ import (
 	"terminyxx/internal/security"
 	"terminyxx/internal/store"
 	"terminyxx/internal/syncfile"
+	"terminyxx/internal/winfocus"
 )
 
 type WailsEmitter struct {
@@ -54,6 +55,9 @@ func NewApp() *App {
 
 func (a *App) startup(ctx context.Context) {
 	a.ctx = ctx
+	if err := winfocus.Install(); err != nil {
+		runtime.LogError(ctx, "failed to install the WebView2 focus handler: "+err.Error())
+	}
 
 	// Saved passwords go through the vault: sealed under the master password
 	// when one is set (see initSecurity).
