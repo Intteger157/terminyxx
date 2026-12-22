@@ -29,6 +29,7 @@ small, and needs no Electron or bundled browser.
 
 ### Terminal
 - **xterm.js terminals** with tabs, **split panes** (right / down), drag-and-drop layout and live theming
+- **Restore previous session** on Home reconnects open tabs and restores split layouts. Choose automatic restore or turn off local session storage in Settings → Terminal. The snapshot includes quick connection details and excludes passwords and terminal output.
 - Terminal themes, keyword highlighting and a command palette (`Ctrl+Shift+P`) with quick-connect for `user@host:port`
 - Auth by password, keyboard-interactive, key files (OpenSSH, **PuTTY `.ppk`**) and **ssh-agent** (including the Windows OpenSSH agent)
 - Host key verification with a trusted-hosts manager

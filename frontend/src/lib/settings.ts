@@ -51,6 +51,8 @@ export interface AppSettings {
   sessions: {
     /** Reconnect SSH sessions that dropped (network, sleep), with growing delays. */
     autoReconnect: boolean;
+    /** Keep a local snapshot for manual or automatic restore. */
+    remember: boolean;
     /** Reopen the tabs and split layout of the last run at startup. */
     restore: boolean;
   };
@@ -230,7 +232,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   },
   updates: { autoCheck: true },
   rdp: { builtin: true },
-  sessions: { autoReconnect: true, restore: false },
+  sessions: { autoReconnect: true, remember: true, restore: false },
   hosts: { availability: false, availabilitySeconds: 60, recentCount: 5 },
   recordings: { keepDays: 0, maxSizeMB: 0 },
   security: {
@@ -298,7 +300,8 @@ function normalize(raw: unknown): AppSettings {
     rdp: { builtin: (r.rdp?.builtin ?? true) !== false },
     sessions: {
       autoReconnect: (r.sessions?.autoReconnect ?? true) !== false,
-      restore: !!r.sessions?.restore,
+      remember: r.sessions?.remember !== false,
+      restore: r.sessions?.remember !== false && !!r.sessions?.restore,
     },
     hosts: {
       availability: !!r.hosts?.availability,
@@ -358,7 +361,8 @@ export function updateSettings(fn: (s: AppSettings) => AppSettings): void {
   const save = () => SaveSettings(JSON.stringify(current)).catch(() => {});
   // The backend applies security settings (output masking, algorithms…)
   // when they are saved, so those are saved right away.
-  if (JSON.stringify(prev.security) !== JSON.stringify(current.security)) void save();
+  if (prev.sessions.remember !== current.sessions.remember || prev.sessions.restore !== current.sessions.restore ||
+      JSON.stringify(prev.security) !== JSON.stringify(current.security)) void save();
   else saveTimer = window.setTimeout(save, 300);
 }
 

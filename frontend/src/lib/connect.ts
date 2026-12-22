@@ -72,7 +72,7 @@ export async function connectWithPrompts(
       label: retry ? `Try the password for ${target} again:` : `Password for ${target}:`,
       password: true,
       confirmLabel: 'Connect',
-      checkbox: profile.hasPassword === undefined ? undefined : { label: 'Save password in the system keychain', onChange: (v) => (remember = v) },
+      checkbox: !profile.id || profile.hasPassword === undefined ? undefined : { label: 'Save password in the system keychain', onChange: (v) => (remember = v) },
     });
     if (pw === null) throw new ConnectCancelled();
     result.typedPassword = pw;

@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { ArrowRight, Clock, LayoutGrid, Plus, TerminalSquare, Trash2, Upload } from 'lucide-react';
+import { ArrowRight, Clock, History, LayoutGrid, Plus, TerminalSquare, Trash2, Upload } from 'lucide-react';
 import type { HostItem } from '../sidebar/tree';
 import { hostIcon } from '../sidebar/ProtoBadge';
 import type { Workspace } from '../../lib/workspaces';
@@ -19,11 +19,13 @@ interface WelcomeProps {
   onNew: () => void;
   onImport: () => void;
   workspaces: Workspace[];
+  previousTabs: number;
+  onRestore: () => void;
   onOpenWorkspace: (w: Workspace) => void;
   onDeleteWorkspace: (w: Workspace) => void;
 }
 
-export function Welcome({ platform, profiles, recent, onOpenHost, onConnect, onQuickConnect, onNew, onImport, workspaces, onOpenWorkspace, onDeleteWorkspace }: WelcomeProps) {
+export function Welcome({ platform, profiles, recent, onOpenHost, onConnect, onQuickConnect, onNew, onImport, workspaces, previousTabs, onRestore, onOpenWorkspace, onDeleteWorkspace }: WelcomeProps) {
   const [value, setValue] = useState('');
   const target = parseQuickTarget(value);
   const mod = modKey(platform);
@@ -42,14 +44,27 @@ export function Welcome({ platform, profiles, recent, onOpenHost, onConnect, onQ
       <div className="pointer-events-none absolute -top-40 left-1/2 -translate-x-1/2 w-[720px] h-[420px] rounded-full bg-accent/[0.09] blur-3xl" />
 
       <div className="relative max-w-2xl mx-auto px-8 pt-[12vh] pb-12 animate-slide-up">
-        <div className="flex items-center gap-3 mb-8">
+        <div className="flex flex-wrap items-center gap-3 mb-8">
           <div className="w-11 h-11 rounded-xl bg-gradient-to-br from-accent to-fuchsia-500 flex items-center justify-center shadow-[0_8px_32px_-8px_rgb(var(--accent)/0.8)]">
             <TerminalSquare size={22} className="text-white" />
           </div>
-          <div>
+          <div className="mr-auto">
             <h1 className="text-[22px] font-semibold tracking-tight text-gray-100">Terminyxx</h1>
             <p className="text-gray-500">Connect to a server to get started.</p>
           </div>
+          {previousTabs > 0 && (
+            <button
+              type="button"
+              onClick={onRestore}
+              className="btn h-9 gap-2 border border-accent/30 bg-accent/10 text-gray-100 hover:border-accent/60 hover:bg-accent/20"
+            >
+              <History size={15} className="text-accent-hover" />
+              Restore previous session
+              <span className="border-l border-accent/30 pl-2 text-xs text-gray-300">
+                {previousTabs} {previousTabs === 1 ? 'tab' : 'tabs'}
+              </span>
+            </button>
+          )}
         </div>
 
         <form onSubmit={submit} className="relative group">

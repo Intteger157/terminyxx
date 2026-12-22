@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { flushSync } from 'react-dom';
 import { Cable, Circle, Columns2, Copy, EyeOff, LayoutGrid, ScrollText, FolderPlus, FolderTree, Loader2, Lock, Monitor, Network, PanelLeft, Plus, RotateCw, Rows2, Server, Settings, ShieldCheck, SquareArrowOutUpRight, SquareTerminal, Unplug, Upload, X } from 'lucide-react';
 import { Sidebar, MAX_WIDTH, MIN_WIDTH } from './components/sidebar/Sidebar';
 import { ImportDialog } from './components/sidebar/ImportDialog';
@@ -44,7 +45,7 @@ import { checkForUpdate, loadVersion } from './lib/updates';
 import { useHotkeys } from './hooks/useHotkeys';
 import { ConnectCancelled, ConnectNeedsUser, connectWithPrompts, SSHConnectFailure } from './lib/connect';
 import { identityById, reloadIdentities, saveIdentity } from './lib/identities';
-import { deleteWorkspace, instantiate, loadLastSession, loadWorkspaces, prune, rememberSession, saveWorkspace, snapshot, useWorkspaces } from './lib/workspaces';
+import { deleteWorkspace, instantiate, loadLastSession, loadWorkspaces, rememberSession, saveWorkspace, snapshot, useWorkspaces } from './lib/workspaces';
 import type { Workspace, WorkspacePane } from './lib/workspaces';
 import { LockScreen } from './components/security/LockScreen';
 import { lockNow, useAppLock } from './lib/appLock';
@@ -398,70 +399,97 @@ function App() {
     () => new Set([...sshProfiles.map((p) => p.id), ...rdpProfiles.map((p) => p.id), ...streamProfiles.map((p) => p.id)]),
     [sshProfiles, rdpProfiles, streamProfiles]
   );
-  const restored = useRef(false);
+  const { sessions, rdp: { builtin } } = useSettings();
+  const [previous, setPrevious] = useState<Workspace | null>();
+  const sessionStarted = useRef(false);
 
-  const openWorkspace = async (ws: Workspace) => {
-    const exists = (p: { kind: string; profileId: string }) =>
-      p.kind === 'ssh'
-        ? sshProfiles.some((x) => x.id === p.profileId)
-        : p.kind === 'stream'
-          ? streamProfiles.some((x) => x.id === p.profileId)
-          : getSettings().rdp.builtin && rdpProfiles.some((x) => x.id === p.profileId);
-    const inst = instantiate(prune(ws, exists));
-    if (inst.groups.length === 0) {
-      dialogs.toast(`The hosts of “${ws.name}” no longer exist.`, 'error');
-      return;
+  const resolvePane = useCallback((pane: WorkspacePane, id: string): TerminalTab | undefined => {
+    const base = { id, status: 'idle' as const, started: false };
+    switch (pane.kind) {
+      case 'ssh':
+      case 'quickSSH': {
+        const profile = pane.kind === 'ssh'
+          ? sshProfiles.find((p) => p.id === pane.profileId)
+          : { ...pane.target, id: '', password: '', hasPassword: false };
+        if (!profile?.host) return;
+        const { container } = pane;
+        const title = container ? `${container.name} · ${profile.name}` : profile.name;
+        return { ...base, title, host: profile.host, profile, container };
+      }
+      case 'rdp': {
+        const rdp = builtin && rdpProfiles.find((p) => p.id === pane.profileId);
+        if (rdp) return { ...base, title: rdp.name, host: rdp.host, rdp };
+        return;
+      }
+      case 'stream':
+      case 'quickStream': {
+        const stream = pane.kind === 'stream' ? streamProfiles.find((p) => p.id === pane.profileId) : pane.target;
+        if (stream) return { ...base, title: streamTitle(stream), host: streamHost(stream), stream };
+      }
     }
-    const opened = inst.panes.map(({ id, pane }) => {
-      const ssh = pane.kind === 'ssh' ? sshProfiles.find((x) => x.id === pane.profileId) : undefined;
-      const rdp = pane.kind === 'rdp' ? rdpProfiles.find((x) => x.id === pane.profileId) : undefined;
-      const stream = pane.kind === 'stream' ? streamProfiles.find((x) => x.id === pane.profileId) : undefined;
-      const tab: TerminalTab = stream
-        ? { id, title: streamTitle(stream), host: streamHost(stream), status: 'idle', started: false, stream }
-        : { id, title: (ssh ?? rdp)!.name, host: (ssh ?? rdp)!.host, status: 'idle', started: false, profile: ssh, rdp };
-      return { tab, ssh, rdp, stream };
+  }, [sshProfiles, streamProfiles, rdpProfiles, builtin]);
+  const previousLayout = useMemo(() => previous ? instantiate(previous, resolvePane) : null, [previous, resolvePane]);
+
+  const openLayout = async (layout: ReturnType<typeof instantiate>) => {
+    // A timer can fire before React commits an automatic restore. Commit the
+    // tabs together so the closed-tab check below can't skip the first host.
+    flushSync(() => {
+      setTabs((prev) => [...prev, ...layout.tabs]);
+      setGroups((prev) => [...prev, ...layout.groups]);
+      setActiveTabId(layout.active);
     });
-    setTabs((prev) => [...prev, ...opened.map((o) => o.tab)]);
-    setGroups((prev) => [...prev, ...inst.groups]);
-    setActiveTabId(inst.active);
     // One at a time, so host key or password questions don't pile up.
-    for (const o of opened) {
-      await new Promise((res) => window.setTimeout(res, 0)); // let the new tabs render first
-      if (!tabsRef.current.some((t) => t.id === o.tab.id)) continue; // closed meanwhile
-      if (o.ssh) await connectTab(o.tab.id, o.ssh);
-      else if (o.rdp) await connectRdp(o.tab.id, o.rdp);
-      else if (o.stream) await connectStream(o.tab.id, o.stream);
+    for (const tab of layout.tabs) {
+      if (!tabsRef.current.some((t) => t.id === tab.id)) continue; // closed meanwhile
+      if (tab.profile) await connectTab(tab.id, tab.profile, tab.container);
+      else if (tab.rdp) await connectRdp(tab.id, tab.rdp);
+      else if (tab.stream) await connectStream(tab.id, tab.stream);
     }
   };
 
-  // Once the hosts are loaded (after unlocking): read workspaces, reopen the last session.
+  const openWorkspace = (ws: Workspace) => {
+    const layout = instantiate(ws, resolvePane);
+    if (layout.groups.length) void openLayout(layout);
+    else dialogs.toast(`The hosts of “${ws.name}” no longer exist.`, 'error');
+  };
+
+  // Read once after unlocking. Keep the previous layout separate from this
+  // run's tabs so Home can still offer it after opening another connection.
   useEffect(() => {
-    if (!library.loaded || restored.current) return;
+    if (!library.loaded || lock.locked || previous !== undefined) return;
+    let cancelled = false;
     void loadWorkspaces();
     void reloadIdentities();
     void pruneRecordings().catch(() => {}); // settings.recordings; a failure is retried next start
-    if (!getSettings().sessions.restore) {
-      restored.current = true;
+    void loadLastSession().then((ws) => {
+      if (cancelled) return;
+      const { remember, restore } = getSettings().sessions;
+      setPrevious(remember && !restore ? ws : null);
+      if (remember && restore && ws) {
+        const layout = instantiate(ws, resolvePane);
+        if (layout.groups.length) void openLayout(layout);
+      }
+    });
+    return () => { cancelled = true; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [library.loaded, lock.locked, previous]);
+
+  useEffect(() => {
+    if (previous === undefined || lock.locked) return;
+    if (!sessions.remember) {
+      setPrevious(null);
+      void rememberSession(null);
       return;
     }
-    void loadLastSession().then((ws) => {
-      restored.current = true;
-      if (ws) void openWorkspace(ws);
-    });
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [library.loaded]);
-
-  const restoreOn = useSettings().sessions.restore;
-  const layoutKey = JSON.stringify([groups, tabs.map((t) => [t.id, t.profile?.id, t.rdp?.id, t.stream?.id]), activeTabId]);
-  useEffect(() => {
-    if (!restored.current) return;
-    rememberSession(restoreOn ? snapshot('Last session', groups, tabs, activeTabId, savedIds) : null);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [layoutKey, restoreOn, savedIds]);
+    // An empty startup must not erase the restore offer. Explicitly closing
+    // the last tab after starting a session, however, clears the next launch.
+    const ws = snapshot('Last session', groups, tabs, activeTabId, savedIds, { session: true });
+    if (ws) sessionStarted.current = true;
+    if (sessionStarted.current) void rememberSession(ws);
+  }, [groups, tabs, activeTabId, sessions.remember, savedIds, previous, lock.locked]);
 
   /** Opens hosts from the sidebar: a tab each, or panes of one tab (up to 9 per tab). */
   const openMany = (list: HostItem[], split: boolean) => {
-    const builtin = getSettings().rdp.builtin;
     for (const h of list) if (h.kind === 'rdp' && !builtin) void handleConnectRDP(h.profile);
     const usable = list.filter((h) => h.kind !== 'rdp' || builtin);
     if (usable.length === 0) return;
@@ -492,7 +520,7 @@ function App() {
       confirmLabel: 'Save',
     });
     if (!name?.trim()) return;
-    const ws = snapshot(name.trim(), groups, tabs, activeTabId, savedIds, groupIds);
+    const ws = snapshot(name.trim(), groups, tabs, activeTabId, savedIds, { groupIds });
     if (!ws) {
       dialogs.toast('Only saved hosts can be part of a workspace. Save the host first.', 'error');
       return;
@@ -559,7 +587,8 @@ function App() {
         dialogs.toast(`Profile not saved: ${errorText(err)}`, 'error');
       }
     }
-    await connectTab(tabId, profile);
+    // An empty ID marks a quick connection, distinct from a deleted profile.
+    await connectTab(tabId, save ? profile : { ...profile, id: '' });
   };
 
   const stopRdp = (tabId: string) => {
@@ -1095,6 +1124,12 @@ function App() {
                   onNew={() => openConnectDialog(null)}
                   onImport={() => library.setImportOpen(true)}
                   workspaces={workspaces}
+                  previousTabs={previousLayout?.groups.length ?? 0}
+                  onRestore={() => {
+                    if (!previous || !previousLayout) return;
+                    setPrevious(null);
+                    void openLayout(previousLayout);
+                  }}
                   onOpenWorkspace={(w) => void openWorkspace(w)}
                   onDeleteWorkspace={(w) => void removeWorkspace(w)}
                 />

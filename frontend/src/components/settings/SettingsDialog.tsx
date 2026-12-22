@@ -188,8 +188,17 @@ function TerminalSection({ settings }: { settings: AppSettings }) {
         <Row label="Reconnect automatically" hint="When an SSH connection drops (network, sleep, server restart), try again after 1, 2, 4… up to 30 seconds, for about five minutes. Typing exit never reconnects.">
           <Toggle checked={settings.sessions.autoReconnect} onChange={(v) => updateSettings((s) => ({ ...s, sessions: { ...s.sessions, autoReconnect: v } }))} />
         </Row>
-        <Row label="Restore tabs at startup" hint="Reopen the saved hosts and split layout that were open when Terminyxx closed. To keep layouts by name, save them as workspaces from the command palette or a tab's menu.">
-          <Toggle checked={settings.sessions.restore} onChange={(v) => updateSettings((s) => ({ ...s, sessions: { ...s.sessions, restore: v } }))} />
+        <Row label="Restore tabs at startup" hint="Remember tabs, split layouts and quick connection details locally. Restoring reconnects to hosts. Passwords and terminal output are excluded.">
+          <Select
+            className="w-48"
+            value={!settings.sessions.remember ? 'off' : settings.sessions.restore ? 'auto' : 'manual'}
+            options={[
+              { value: 'manual', label: 'Show restore button' },
+              { value: 'auto', label: 'Restore automatically' },
+              { value: 'off', label: 'Don’t remember tabs' },
+            ]}
+            onChange={(v) => updateSettings((s) => ({ ...s, sessions: { ...s.sessions, remember: v !== 'off', restore: v === 'auto' } }))}
+          />
         </Row>
       </Section>
 
