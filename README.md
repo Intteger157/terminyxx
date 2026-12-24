@@ -37,16 +37,44 @@ When a service fails to start, you can ask **“Read the last 20 lines, explain 
 
 ### Start a chat
 
-1. Install and sign in to a current Codex CLI or Claude Code on this computer. Restart Terminyxx if you changed `PATH`.
-2. Connect to a regular SSH terminal, select **Agent** in the status bar and choose your provider. External MCP sharing can stay off.
+1. Install and sign in to Codex CLI or Claude Code where it will run. Choose **Local** for this computer or **Remote** for the SSH host.
+2. Connect to a regular SSH terminal, select **Agent** in the status bar and choose the provider. Open the gear next to it to choose **Local** or **Remote** and review permissions. Terminyxx remembers both selections for that host. External MCP sharing can stay off.
 3. Ask a question. Check the target and the requested lines before approving a read. Use **Copy response** for the full Markdown reply or **Copy code** for a single block.
 
+**Chat history** lists open conversations in this pane and saved chats for the authenticated SSH host. Use **New chat** for a separate context, select a conversation to continue it or use the trash icon to end it. Switching providers, locations or panes keeps existing chats open. Each chat starts a dedicated CLI process on its first message. Idle chats retain context but cannot use terminal tools. Each request has a five-minute timeout.
+
+While a request is running, type a follow-up and press **Enter** or **Queue**. Messages run in order after the current reply. Remove pending items with **×**. **Stop** interrupts the active turn and pauses the queue. After a stop or error, review the pending messages before selecting **Resume**. Unsent messages stay in memory and are discarded when the panel closes, the host disconnects or the app locks.
+
+Click **Context** for token usage or **/ commands** for available actions. Both menus preserve an existing draft. A dash means the CLI has not reported usage yet.
+
+Click **Model** (or the current model name) above the message box to search the selected CLI's models. You can also type `/model` followed by part of a name or ID. Use the arrow keys and Enter to choose, or Esc to close. If discovery fails, enter an explicit model ID. Terminyxx remembers the selected model for each SSH host, separately for Codex and Claude Code in Local and Remote. It applies to subsequent requests, including queued messages, new chats and reopened chats. **Context** and `/status` also show the model reported for the last reply when it differs from the selection. Model availability depends on the CLI and account.
+
+| Command | Action |
+| --- | --- |
+| `/status`, `/context` | Show agent settings or the token count and window size. |
+| `/compact` | Ask the running agent to summarize its context. Earlier messages stay visible in the panel. |
+| `/model`, `/model <id>` | Open the model picker or set a model by ID. |
+| `/new`, `/history`, `/clear` | Start a separate chat, open the list, or remove the current chat after confirmation. |
+| `/help` | Show the available commands. |
+
+**History is enabled by default for new chats.** Use the gear to turn saving off separately for Local and Remote on each host. A chat keeps the setting it had when it started. Closing the panel, locking Terminyxx or disconnecting ends the running processes and clears unsaved drafts and temporary chats. Reconnect as the same user on the same host and select **Chat history** to reopen a saved conversation.
+
+- **Local** stores completed messages in Terminyxx's SQLite database, encrypted with AES-256-GCM. The random key stays in the OS keychain and uses the app vault when a master password is set. If storage fails, the panel warns you and never falls back to plaintext. The CLI runs without native session persistence. On the first request after reopening, the CLI receives up to 48 KiB of recent conversation text. Private CLI state and tool traces are excluded. Removing the chat deletes its stored messages.
+- **Remote** uses the CLI's native session on the SSH host. Default data locations are `~/.codex/sessions` and `~/.claude/projects`. The CLI can save unencrypted messages and tool output. SSH protects the connection. Access to files at rest depends on the server. Terminyxx stores only host and chat identifiers, the provider, the remote session ID and an update time on this computer. Deleting a saved remote chat (including `/clear`) requires confirmation and deletes its history over SSH. Codex requires a version supporting `codex delete --force <UUID>`. Claude Code deletion targets only the matching session transcript (`.jsonl`). Terminyxx retains the link if it cannot confirm remote deletion. Closing a panel or deleting an SSH profile never deletes remote transcripts. This does not erase provider records, server backups or separate tool artifacts.
+
+The history view reads recent messages only (up to 1 MiB and 400 messages). Open chats use memory while active. Saved chats and links are excluded from sync. Deleting the SSH profile removes both from this computer. Provider retention, server audit logs, shell history and terminal recordings are separate.
+
 <details>
-<summary>CLI discovery, split panes and chat history</summary>
+<summary>CLI discovery, requirements and split panes</summary>
 
-Use a CLI with noninteractive mode and MCP support. Terminyxx checks `PATH` and `~/.local/bin`, common Homebrew paths on macOS, and the CLI bundled with the Codex desktop app on Windows and macOS. Windows needs a native executable. Each turn runs in a temporary directory with a private MCP endpoint and a five-minute timeout.
+Use a current CLI. Codex needs app-server support for dynamic tools, isolated ephemeral threads and, for saved remote chats, thread resume. Claude Code uses streaming JSON input and output with `--no-session-persistence` for local and temporary chats, and `--session-id` or `--resume` for saved remote chats. Both run in a temporary working directory.
 
-Switch panes with Alt+Arrow or a click. Agents can work simultaneously in different panes. Drag the chat's left edge to resize it or double-click to reset the width. Each pane keeps its draft and messages in memory. Closing a chat, changing providers or disconnecting clears that conversation. Locking Terminyxx clears all chats.
+- **Local** (default) checks `PATH` and `~/.local/bin`, common Homebrew paths on macOS, and the CLI bundled with the Codex desktop app on Windows and macOS. Windows needs a native executable. Restart Terminyxx if you changed `PATH`.
+- **Remote** uses a separate exec channel on the existing SSH connection. The host needs a POSIX shell and `mktemp`. Claude Code also needs SSH remote port forwarding for a private MCP listener on `127.0.0.1`. Codex routes tool calls over the process channel. Discovery checks the noninteractive SSH `PATH`, `~/.local/bin`, `~/.npm-global/bin`, `/opt/homebrew/bin` and `/usr/local/bin`. Use **Check again** after installing a missing CLI. Terminyxx never switches to a local agent automatically.
+
+Use Remote only on a trusted host. The server receives your messages and, for Claude Code, a session-specific MCP token over SSH. Each open remote chat takes an SSH channel and uses server memory. Close the panel to release idle sessions if the server reaches its channel limit.
+
+Switch panes with Alt+Arrow or a click. Agents can work simultaneously in different panes. Drag the chat's left edge to resize it or double-click to reset the width.
 
 </details>
 
@@ -61,7 +89,7 @@ Select a connected SSH pane and open **Settings → MCP** on the same computer a
 <details>
 <summary>Permissions, command execution and output limits</summary>
 
-The two modes have independent permissions. Both default to asking for terminal reads and disabling commands. In chat, use the gear next to the agent selector to change permissions. Terminyxx remembers the selected agent and each agent's permissions locally for the SSH profile, address, port, user and verified host key. Quick connections are separate from saved profiles. **Allow all** persists across new chats, reconnects and restarts until you change it or delete the profile. Deleting a profile removes its saved agent settings. Open chats keep their history and reset permissions for subsequent turns. External sharing permissions last only for the current grant.
+Each provider and location has separate permissions. External MCP sharing also has its own permissions. By default, terminal reads require approval and commands are off. In chat, use the gear next to the agent selector to change permissions. Terminyxx remembers the selection and permissions locally for the SSH profile, address, port, user and verified host key. Quick connections are separate from saved profiles. **Allow all** persists across new chats, reconnects and restarts until you change it or delete the profile. Deleting a profile removes its saved agent settings. Open chats keep their visible messages in memory and reset permissions for subsequent turns. External sharing permissions last only for the current grant.
 
 - **Read terminal** (`read_terminal`) shares recent rendered rows, including scrollback. The default is 50 rows, up to 200 rows and 64 KiB. Choose **Off**, **Ask every time** to preview a snapshot, or **Allow** to share without prompting. Masking recognized secrets is best effort.
 - **Run commands** (`run_command`) offers **Off**, **Ask every time** and **Allow all**. With **Allow all**, Terminyxx runs commands without prompting. External clients may still ask for approval. By default a separate SSH channel runs each command with the connected user's privileges in a fresh noninteractive shell. The command can change remote files and returns output even when terminal reads are off. Output is capped at 32 KiB per stream. Closing the channel after cancellation or the 30-second timeout may leave a remote process running.
