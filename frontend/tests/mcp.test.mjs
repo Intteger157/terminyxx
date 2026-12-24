@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import xterm from '@xterm/xterm';
-import { filterModels, enqueueMessage, recoverMessage, contextUsage, parseAgentCommand, clientConfig, defaultAccess, eligible, hasTools, interactiveScreen, registerScreen, snapshot } from '../src/lib/mcp.ts';
+import { filterModels, enqueueMessage, recoverMessage, contextUsage, parseAgentCommand, claudeMCPCommand, clientConfig, defaultAccess, eligible, hasTools, interactiveScreen, registerScreen, snapshot } from '../src/lib/mcp.ts';
 
 const plain = { reset() {}, process: text => text };
 
@@ -131,6 +131,18 @@ test('configuration references the client environment', () => {
   const c = JSON.parse(clientConfig('claude', url)).mcpServers.terminyxx;
   assert.equal(c.url, url);
   assert.equal(c.headers.Authorization, 'Bearer ${TERMINYXX_MCP_TOKEN}');
+});
+
+test('Claude Code setup adds a user server with a literal token reference and the selected port', () => {
+  for (const port of [1024, 47727, 53001, 65535]) {
+    const url = `http://127.0.0.1:${port}/mcp`;
+    assert.equal(claudeMCPCommand(url),
+      `claude mcp add --transport http --scope user terminyxx ${url} --header 'Authorization: Bearer \${TERMINYXX_MCP_TOKEN}'`);
+  }
+  for (const url of ['http://127.0.0.1:1023/mcp', 'http://127.0.0.1:65536/mcp',
+    'http://example.org:47727/mcp', 'http://127.0.0.1:47727/mcp; exit']) {
+    assert.equal(claudeMCPCommand(url), null);
+  }
 });
 
 test('context uses the current window and commands stay out of user prompts', () => {

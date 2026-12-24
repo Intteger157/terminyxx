@@ -83,7 +83,7 @@ Switch panes with Alt+Arrow or a click. Agents can work simultaneously in differ
 Select a connected SSH pane and open **Settings → MCP** on the same computer as your client.
 
 1. Choose **Generate and copy token**. Save the token securely and supply it to the client through the `TERMINYXX_MCP_TOKEN` environment variable. Only the digest is stored in Terminyxx. Replacing the token invalidates the previous one.
-2. Select Codex or Claude Code and merge the displayed configuration into the client's configuration file. The examples use Streamable HTTP at `http://127.0.0.1:47727/mcp` by default. Keep the token out of configuration files and shell history.
+2. Select your client. For **Codex**, merge the snippet into `~/.codex/config.toml`. For **Claude Code**, choose **Copy command** and run it in PowerShell, Bash or Zsh to register Terminyxx for all projects. You can also merge the JSON into `~/.claude.json` manually. Both options reference the environment variable and use the selected port (default `47727`). Keep the token out of configuration files and shell history.
 3. Set permissions, choose **Start sharing**, then connect the client. Check the **MCP on** indicator and target before connecting. Anyone with the token on this computer can use the enabled tools while sharing is on. Click the indicator to stop sharing. Disconnecting, locking or quitting revokes the grant. Reconnecting requires a new grant.
 
 <details>

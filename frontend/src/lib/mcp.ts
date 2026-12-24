@@ -174,13 +174,23 @@ export function snapshot(id: string, generation: number, count: number): string 
   return parts.reverse().join('');
 }
 
+const claudeAuthorization = 'Bearer ${TERMINYXX_MCP_TOKEN}';
+
+export function claudeMCPCommand(url: string): string | null {
+  // Only interpolate a Terminyxx loopback endpoint into shell input.
+  const match = /^http:\/\/127\.0\.0\.1:(\d{4,5})\/mcp$/.exec(url);
+  if (!match || Number(match[1]) < 1024 || Number(match[1]) > 65535) return null;
+  // Single quotes keep the variable reference literal in PowerShell, bash and zsh.
+  return `claude mcp add --transport http --scope user terminyxx ${url} --header 'Authorization: ${claudeAuthorization}'`;
+}
+
 export function clientConfig(client: string, url: string): string {
   if (client === 'codex') return `[mcp_servers.terminyxx]
 url = "${url}"
 bearer_token_env_var = "TERMINYXX_MCP_TOKEN"
 tool_timeout_sec = 95`;
   return JSON.stringify({ mcpServers: { terminyxx: {
-    type: 'http', url, headers: { Authorization: 'Bearer ${TERMINYXX_MCP_TOKEN}' },
+    type: 'http', url, headers: { Authorization: claudeAuthorization },
   } } }, null, 2);
 }
 

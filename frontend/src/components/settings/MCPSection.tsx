@@ -1,8 +1,8 @@
 import { useState } from 'react';
-import { Copy, KeyRound, Plug, Unplug } from 'lucide-react';
+import { Copy, KeyRound, Plug, SquareTerminal, Unplug } from 'lucide-react';
 import { GenerateMCPToken, StartMCP, StopMCP } from '../../../wailsjs/go/main/App';
 import type { main } from '../../../wailsjs/go/models';
-import { clientConfig, defaultAccess, hasTools } from '../../lib/mcp';
+import { claudeMCPCommand, clientConfig, defaultAccess, hasTools } from '../../lib/mcp';
 import { copyText } from '../../lib/clipboard';
 import { errorText, useDialogs } from '../ui/Dialogs';
 import { MCPAccess } from '../agent/MCPAccess';
@@ -21,6 +21,11 @@ export function MCPSection({ tab, status, refresh }: MCPProps) {
   const validPort = /^\d+$/.test(port) && Number(port) >= 1024 && Number(port) <= 65535;
   const url = status?.url || `http://127.0.0.1:${Number(port)}/mcp`;
   const config = clientConfig(client, url);
+  const command = client === 'claude' ? claudeMCPCommand(url) : null;
+  const copy = async (text: string, label: string) => {
+    if (await copyText(text)) dialogs.toast(`${label} copied`);
+    else dialogs.toast('Could not copy to the clipboard.', 'error');
+  };
   const run = async (fn: () => Promise<void>) => {
     setBusy(true);
     try { await fn(); } catch (e) { dialogs.toast(errorText(e), 'error'); }
@@ -70,11 +75,23 @@ export function MCPSection({ tab, status, refresh }: MCPProps) {
       }>
         <p className="text-xs leading-relaxed text-gray-400 mb-2">
           Save the token as <code className="text-gray-200 select-text">TERMINYXX_MCP_TOKEN</code> in the client environment. Only its hash is stored here.
-          {' '}Merge this into {client === 'codex' ? '~/.codex/config.toml' : 'your project’s .mcp.json'}. Start sharing before connecting the client.
+          {' '}Start sharing before connecting the client.
         </p>
-        {(validPort || running) && <div className="relative">
-          <pre className="rounded-lg bg-app text-xs text-gray-300 p-3 whitespace-pre-wrap break-all select-text">{config}</pre>
-          <button title="Copy configuration" aria-label="Copy configuration" className="icon-btn absolute top-2 right-2" onClick={() => void copyText(config).then(() => dialogs.toast('Configuration copied'))}><Copy size={14} /></button>
+        {(validPort || running) && <div className="space-y-2">
+          {command && <div className="flex items-center gap-3">
+            <button type="button" className="btn-secondary shrink-0" title={command} onClick={() => void copy(command, 'Command')}>
+              <SquareTerminal size={14} /> Copy command
+            </button>
+            <p className="text-xs text-gray-400">Run in PowerShell, Bash or Zsh to add Terminyxx to all Claude Code projects.</p>
+          </div>}
+          <p className="text-xs text-gray-400">
+            {command ? 'Or merge this JSON into ' : 'Merge this into '}
+            <code className="select-text text-gray-200">{client === 'claude' ? '~/.claude.json' : '~/.codex/config.toml'}</code>.
+          </p>
+          <div className="relative">
+            <pre className="rounded-lg bg-app text-xs text-gray-300 p-3 pr-10 whitespace-pre-wrap break-all select-text">{config}</pre>
+            <button title="Copy configuration" aria-label="Copy configuration" className="icon-btn absolute top-2 right-2" onClick={() => void copy(config, 'Configuration')}><Copy size={14} /></button>
+          </div>
         </div>}
       </Section>
     </div>
