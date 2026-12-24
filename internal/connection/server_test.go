@@ -137,6 +137,20 @@ func handleSession(ch ssh.Channel, reqs <-chan *ssh.Request, fs sftp.Handlers) {
 		case "shell":
 			req.Reply(true, nil)
 			go fakeShell(ch)
+		case "exec":
+			// Synthetic output only. Never invoke the system shell.
+			var data struct{ Command string }
+			if ssh.Unmarshal(req.Payload, &data) != nil || data.Command != "test-agent-output" {
+				req.Reply(false, nil)
+				continue
+			}
+			req.Reply(true, nil)
+			go func() {
+				defer ch.Close()
+				io.WriteString(ch, "token=\x1b[32mexample\x1b[0m\n"+strings.Repeat("x", 33000))
+				io.WriteString(ch.Stderr(), "sample error")
+				ch.SendRequest("exit-status", false, ssh.Marshal(struct{ Status uint32 }{7}))
+			}()
 		case "subsystem":
 			if len(req.Payload) > 4 && string(req.Payload[4:]) == "sftp" {
 				req.Reply(true, nil)

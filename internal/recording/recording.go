@@ -27,6 +27,8 @@ type Recorder struct {
 	w      *bufio.Writer
 	start  time.Time
 	closed bool
+	err    error
+	onStop func(*Recorder, error)
 	bytes  int64
 	path   string
 }
@@ -37,6 +39,11 @@ var active sync.Map
 
 // maxBytes stops a runaway session (e.g. `cat /dev/urandom`) from filling the disk.
 const maxBytes = 256 << 20
+
+var (
+	ErrLimit = errors.New("recording reached the size limit")
+	ErrWrite = errors.New("recording could not be saved completely")
+)
 
 type header struct {
 	Version   int               `json:"version"`
@@ -51,6 +58,12 @@ var unsafeName = regexp.MustCompile(`[^A-Za-z0-9._-]+`)
 
 // Start creates a new recording in dir and returns the recorder and file name.
 func Start(dir, title string, cols, rows int) (*Recorder, string, error) {
+	return StartWithNotify(dir, title, cols, rows, nil)
+}
+
+// StartWithNotify reports a size limit or I/O failure once, outside the
+// recorder lock. The callback never receives the file path or event data.
+func StartWithNotify(dir, title string, cols, rows int, onStop func(*Recorder, error)) (*Recorder, string, error) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, "", err
 	}
@@ -69,31 +82,53 @@ func Start(dir, title string, cols, rows int) (*Recorder, string, error) {
 	if rows <= 0 {
 		rows = 30
 	}
-	r := &Recorder{f: f, w: bufio.NewWriter(f), start: now, path: f.Name()}
-	active.Store(r.path, true)
-	h, _ := json.Marshal(header{Version: 2, Width: cols, Height: rows, Timestamp: now.Unix(), Title: title, Env: map[string]string{"TERM": "xterm-256color"}})
-	r.w.Write(h)
-	r.w.WriteByte('\n')
-	_ = r.w.Flush()
+	r := &Recorder{f: f, w: bufio.NewWriter(f), start: now, path: f.Name(), onStop: onStop}
+	if err := r.writeHeader(title, cols, rows); err != nil {
+		return nil, "", err
+	}
 	return r, name, nil
+}
+
+func (r *Recorder) writeHeader(title string, cols, rows int) error {
+	active.Store(r.path, true)
+	h, err := json.Marshal(header{Version: 2, Width: cols, Height: rows, Timestamp: r.start.Unix(), Title: title, Env: map[string]string{"TERM": "xterm-256color"}})
+	if err != nil || r.writeLine(h) != nil {
+		r.closeLocked(ErrWrite)
+		_ = os.Remove(r.path)
+		return ErrWrite
+	}
+	return nil
+}
+
+func (r *Recorder) writeLine(line []byte) error {
+	if _, err := r.w.Write(line); err != nil {
+		return err
+	}
+	if err := r.w.WriteByte('\n'); err != nil {
+		return err
+	}
+	return r.w.Flush()
 }
 
 func (r *Recorder) event(kind, data string) {
 	r.mu.Lock()
-	defer r.mu.Unlock()
 	if r.closed {
+		r.mu.Unlock()
 		return
 	}
-	line, _ := json.Marshal([]any{time.Since(r.start).Seconds(), kind, data})
+	line, err := json.Marshal([]any{time.Since(r.start).Seconds(), kind, data})
 	r.bytes += int64(len(line)) + 1
-	if r.bytes > maxBytes {
-		r.closeLocked()
-		return
+	switch {
+	case r.bytes > maxBytes:
+		r.closeLocked(ErrLimit)
+	case err != nil || r.writeLine(line) != nil:
+		r.closeLocked(ErrWrite)
 	}
-	r.w.Write(line)
-	r.w.WriteByte('\n')
-	// Flush each event so a crash loses at most the last line.
-	_ = r.w.Flush()
+	err = r.err
+	r.mu.Unlock()
+	if err != nil && r.onStop != nil {
+		r.onStop(r, err)
+	}
 }
 
 // Output records terminal output.
@@ -102,21 +137,36 @@ func (r *Recorder) Output(s string) { r.event("o", s) }
 // Resize records a terminal size change.
 func (r *Recorder) Resize(cols, rows int) { r.event("r", fmt.Sprintf("%dx%d", cols, rows)) }
 
-func (r *Recorder) closeLocked() {
-	if r.closed {
-		return
-	}
+func (r *Recorder) closeLocked(reason error) {
 	r.closed = true
-	_ = r.w.Flush()
-	_ = r.f.Close()
+	if err := r.w.Flush(); err != nil {
+		reason = ErrWrite
+	}
+	if err := r.f.Close(); err != nil {
+		reason = ErrWrite
+	}
+	r.err = reason
 	active.Delete(r.path)
 }
 
 // Close finishes the file. Further events are ignored.
 func (r *Recorder) Close() {
+	_ = r.Finish()
+}
+
+// Finish also reports the final status to a caller stopping manually.
+func (r *Recorder) Finish() error {
 	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.closeLocked()
+	wasClosed := r.closed
+	if !wasClosed {
+		r.closeLocked(nil)
+	}
+	err := r.err
+	r.mu.Unlock()
+	if !wasClosed && err != nil && r.onStop != nil {
+		r.onStop(r, err)
+	}
+	return err
 }
 
 // Info describes a recording in the library.

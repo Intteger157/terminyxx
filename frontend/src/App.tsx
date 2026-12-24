@@ -39,6 +39,11 @@ import { RdpDialog } from './components/rdp/RdpDialog';
 import { RdpPane } from './components/rdp/RdpPane';
 import { openRdpSession } from './lib/rdpConnect';
 import { SettingsDialog } from './components/settings/SettingsDialog';
+import { AgentPanel } from './components/agent/AgentPanel';
+import { MCPApproval } from './components/agent/MCPAccess';
+import { eligible } from './lib/mcp';
+import { GetMCPStatus } from '../wailsjs/go/main/App';
+import type { main } from '../wailsjs/go/models';
 import type { SettingsSection } from './components/settings/SettingsDialog';
 import { useDialogs, errorText, modalSwap } from './components/ui/Dialogs';
 import { checkForUpdate, loadVersion } from './lib/updates';
@@ -157,6 +162,13 @@ function App() {
     return () => setClipboardNotifier(null);
   }, [dialogs]);
 
+  // A background session can stop recording while another tab is visible.
+  useEffect(() => EventsOn('recording:stopped', (_id: string, reason: string) => {
+    if (reason === 'saved') dialogs.toast('Recording saved.', 'success');
+    if (reason === 'limit') dialogs.toast('Recording stopped at the 256 MiB size limit.');
+    if (reason === 'write-error') dialogs.toast('Recording stopped. The file may be incomplete. Check available disk space and folder permissions.', 'error');
+  }), [dialogs]);
+
   // Startup update check: quiet unless a newer release exists.
   useEffect(() => {
     loadVersion();
@@ -206,6 +218,20 @@ function App() {
     [tabs, sshProfiles]
   );
   const activeTab = tabs.find((t) => t.id === activeTabId) ?? null;
+  const agentTab = !lock.locked && activeTab && eligible(activeTab) ? activeTab : null;
+  const [agentID, setAgentID] = useState<string | null>(null);
+  const [mcp, setMCP] = useState<main.MCPStatus | null>(null);
+  const refreshMCP = useCallback(async () => {
+    try { setMCP(await GetMCPStatus()); } catch { setMCP(null); }
+  }, []);
+  useEffect(() => {
+    if (agentID !== agentTab?.id) setAgentID(null);
+  }, [agentID, agentTab?.id]);
+  useEffect(() => {
+    if (lock.locked) { setMCP(null); return; }
+    void refreshMCP();
+    return EventsOn('mcp:changed', refreshMCP);
+  }, [lock.locked, refreshMCP]);
   const activeGroup = groups.find((g) => activeTabId && contains(g.root, activeTabId)) ?? null;
   const isSplit = !!activeGroup && activeGroup.root.kind === 'split';
   const groupPanes = useMemo(() => (activeGroup ? paneIds(activeGroup.root) : []), [activeGroup]);
@@ -1213,9 +1239,12 @@ function App() {
               )
           )}
         </main>
+        {agentTab && agentID === agentTab.id && <AgentPanel key={agentID} tab={agentTab} onClose={() => setAgentID(null)} />}
       </div>
 
       <StatusBar
+        agent={agentTab && { open: agentID === agentTab.id, toggle: () => setAgentID(agentID ? null : agentTab.id) }}
+        mcp={mcp?.url ? { target: mcp.target, open: () => setSettingsOpen('mcp') } : null}
         tab={activeTab}
         savedSSHProfile={sshProfiles.find((p) => p.id === activeTab?.profile?.id)}
         onTunnelSaved={loadProfiles}
@@ -1340,7 +1369,7 @@ function App() {
         />
       )}
 
-      {settingsOpen && <SettingsDialog modKey={mod} initial={settingsOpen} onClose={() => setSettingsOpen(null)} />}
+      {settingsOpen && <SettingsDialog mcp={{ tab: agentTab, status: mcp, refresh: refreshMCP }} modKey={mod} initial={settingsOpen} onClose={() => setSettingsOpen(null)} />}
 
       {rdpDialog && (
         <RdpDialog
@@ -1368,6 +1397,7 @@ function App() {
           onImport={library.importHosts}
         />
       )}
+      {!lock.locked && <MCPApproval />}
     </div>
     {lock.locked && <LockScreen sessions={tabs.filter((t) => t.status === 'connected').length} />}
     </>

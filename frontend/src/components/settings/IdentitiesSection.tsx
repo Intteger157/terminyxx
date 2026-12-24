@@ -28,9 +28,10 @@ export function IdentitiesSection() {
     if (!ok) return;
     try {
       await deleteIdentity(i.id);
-      window.dispatchEvent(new Event(LIBRARY_CHANGED));
     } catch (e) {
-      dialogs.toast(`Could not delete: ${errorText(e)}`, 'error');
+      dialogs.toast(errorText(e), 'error');
+    } finally {
+      window.dispatchEvent(new Event(LIBRARY_CHANGED));
     }
   };
 

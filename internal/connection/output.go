@@ -2,31 +2,26 @@ package connection
 
 import "sync"
 
-// outputPipe carries terminal output from a session to the UI: recording,
-// secret masking and the lock gate, in that order. SSH shells and the raw
+// outputPipe carries terminal output from a session to the UI: secret
+// masking, recording and the lock gate, in that order. SSH shells and the raw
 // Telnet/serial streams share it so they behave the same.
 type outputPipe struct {
-	// send emits an event through the lock gate: output produced while the
-	// app is locked is queued (in order) instead of reaching the webview.
-	send   func(event string, payload ...interface{})
+	closed func()
 	emit   func(string)
 	masker *OutputMasker
 }
 
 func newOutputPipe(emitter EventEmitter, connID string, opts ptyOptions) *outputPipe {
 	p := &outputPipe{}
-	p.send = func(event string, payload ...interface{}) {
+	send := func(size int, deliver func()) {
 		if opts.gate == nil {
-			emitter.Emit(event, payload...)
+			deliver()
 			return
 		}
-		size := 0
-		if len(payload) > 0 {
-			if s, ok := payload[0].(string); ok {
-				size = len(s)
-			}
-		}
-		opts.gate.Send(connID, size, func() { emitter.Emit(event, payload...) })
+		opts.gate.Send(connID, size, deliver)
+	}
+	p.closed = func() {
+		send(0, func() { emitter.Emit("terminal:closed:" + connID) })
 	}
 
 	var emitMu sync.Mutex
@@ -37,7 +32,16 @@ func newOutputPipe(emitter EventEmitter, connID string, opts ptyOptions) *output
 				r.Output(s)
 			}
 		}
-		p.send("terminal:output:"+connID, s)
+		if opts.output != nil {
+			opts.output.wait()
+		}
+		send(len(s), func() {
+			if opts.output == nil {
+				emitter.Emit("terminal:output:"+connID, s)
+			} else if !opts.output.write(s) {
+				emitter.Emit("terminal:output:"+connID, s, opts.output.generation)
+			}
+		})
 	}
 	if opts.mask != nil {
 		p.masker = NewOutputMasker(opts.mask, raw)

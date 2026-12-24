@@ -45,6 +45,7 @@ type streamConn struct {
 	telnet  *telnetConn
 	emitter EventEmitter
 	pipe    *outputPipe
+	output  terminalOutput
 
 	rec atomic.Pointer[recording.Recorder]
 
@@ -153,7 +154,7 @@ func (s *streamConn) start() {
 			streamUTF8(s.rw, s.pipe.emit)
 			s.pipe.flush()
 			close(s.done)
-			s.pipe.send("terminal:closed:" + s.id)
+			s.pipe.closed()
 			if s.onClosed != nil {
 				s.onClosed()
 			}
@@ -179,8 +180,10 @@ func (s *streamConn) resize(cols, rows int) {
 
 func (s *streamConn) close() {
 	s.closeOnce.Do(func() {
-		if r := s.rec.Swap(nil); r != nil {
+		s.output.close()
+		if r := s.rec.Load(); r != nil {
 			r.Close()
+			s.rec.CompareAndSwap(r, nil)
 		}
 		_ = s.rw.Close()
 	})
@@ -200,7 +203,7 @@ func (m *ConnectionManager) ConnectStream(req StreamRequest) error {
 		return err
 	}
 	s := &streamConn{id: req.ID, kind: req.Kind, rw: rw, telnet: tn, emitter: m.emitter, done: make(chan struct{})}
-	s.pipe = newOutputPipe(m.emitter, req.ID, ptyOptions{gate: m.gate, mask: m.maskOptions, recorder: s.rec.Load})
+	s.pipe = newOutputPipe(m.emitter, req.ID, ptyOptions{gate: m.gate, output: &s.output, mask: m.maskOptions, recorder: s.rec.Load})
 	s.onClosed = func() { m.handleStreamClosed(req.ID, s) }
 
 	m.mu.Lock()

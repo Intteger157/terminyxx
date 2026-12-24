@@ -1,4 +1,4 @@
-import { ArrowUpCircle, Box, Copy, EyeOff, ScrollText, FolderTree, Lock, Maximize2, Plug, RotateCw, ShieldAlert, ShieldCheck, Unplug, Upload } from 'lucide-react';
+import { ArrowUpCircle, Box, Copy, EyeOff, ScrollText, FolderTree, Lock, Maximize2, MessageSquare, Plug, RotateCw, ShieldAlert, ShieldCheck, Unplug, Upload } from 'lucide-react';
 import { showCaptureNotice, useCaptureProtection } from '../../lib/captureProtection';
 import { useUpdates } from '../../lib/updates';
 import type { SSHProfile, TerminalTab } from '../../types';
@@ -8,6 +8,8 @@ import { HostMonitor } from './HostMonitor';
 import { RDP_SEND_FILES_EVENT } from '../rdp/RdpPane';
 
 interface StatusBarProps {
+  agent: { toggle: () => void; open: boolean } | null;
+  mcp: { target: string; open: () => void } | null;
   tab: TerminalTab | null;
   savedSSHProfile?: SSHProfile;
   onTunnelSaved: () => Promise<void>;
@@ -41,7 +43,7 @@ const LABEL: Record<TerminalTab['status'], string> = {
   disconnected: 'Disconnected',
 };
 
-export function StatusBar({ tab, savedSSHProfile, onTunnelSaved, size, sftpOpen, openTabs, onToggleSftp, onDisconnect, onReconnect, onOpenSecurity, onOpenUpdates, masking, onToggleMasking, lockConfigured, onLock, onOpenSnippets, onOpenRecordings, onOpenContainers, onRdpFullscreen, broadcast, onToggleBroadcast }: StatusBarProps) {
+export function StatusBar({ agent, mcp, tab, savedSSHProfile, onTunnelSaved, size, sftpOpen, openTabs, onToggleSftp, onDisconnect, onReconnect, onOpenSecurity, onOpenUpdates, masking, onToggleMasking, lockConfigured, onLock, onOpenSnippets, onOpenRecordings, onOpenContainers, onRdpFullscreen, broadcast, onToggleBroadcast }: StatusBarProps) {
   const protection = useCaptureProtection();
   const update = useUpdates().result;
   const status = tab?.status;
@@ -108,6 +110,8 @@ export function StatusBar({ tab, savedSSHProfile, onTunnelSaved, size, sftpOpen,
       )}
 
       <div className="flex-1" />
+      {mcp && <button className="btn-ghost text-2xs h-5 text-emerald-300 shrink-0" title={`Sharing ${mcp.target} via MCP`} onClick={mcp.open}><Plug size={11} /> MCP on</button>}
+      {agent && <button className={`btn-ghost text-2xs h-5 shrink-0 ${agent.open ? 'bg-accent/15 text-accent' : ''}`} aria-pressed={agent.open} title="Chat with a local agent" onClick={agent.toggle}><MessageSquare size={12} /> Agent</button>}
 
       {showCaptureNotice(protection) && (
         <button

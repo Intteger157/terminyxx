@@ -117,6 +117,9 @@ func (a *App) securityConfig() security.SecurityConfig {
 
 // onLockChange pauses or resumes terminal output and tells the UI.
 func (a *App) onLockChange(locked bool) {
+	if locked {
+		a.stopMCPAccess()
+	}
 	a.connMgr.SetLocked(locked)
 	runtime.EventsEmit(a.ctx, "app:lock", a.sec.lock.Status())
 }
@@ -258,7 +261,9 @@ func (a *App) UnlockWithBiometrics() error {
 	if err := security.VerifyUser("Unlock Terminyxx", 0); err != nil {
 		return err
 	}
-	a.sec.lock.UnlockVerified()
+	if err := a.sec.lock.UnlockVerified(); err != nil {
+		return err
+	}
 	if a.data != nil {
 		a.data.MoveLegacyPasswords()
 	}

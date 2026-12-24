@@ -14,7 +14,8 @@ import (
 // ptyOptions are the connection-level settings a shell session needs.
 type ptyOptions struct {
 	// gate holds output back while the app is locked (nil: never).
-	gate *OutputGate
+	gate   *OutputGate
+	output *terminalOutput
 	// mask returns the current masking options (nil: no masking).
 	mask func() MaskOptions
 	// forwardAgent requests agent forwarding for the session.
@@ -35,8 +36,8 @@ type PTYSession struct {
 	done    chan struct{}
 }
 
-// NewPTYSession opens an interactive shell. Output is emitted as
-// terminal:output:{connID}; onExit runs once the shell has ended, with the
+// NewPTYSession opens an interactive shell. Output uses the terminal channel
+// or terminal:output:{connID}. onExit runs once the shell has ended, with the
 // error from session.Wait (nil or *ssh.ExitError when the shell itself ended).
 func NewPTYSession(client *ssh.Client, emitter EventEmitter, connID string, cols, rows int, opts ptyOptions, onExit func(error)) (*PTYSession, error) {
 	cols, rows = clampTermSize(cols, rows)
@@ -71,9 +72,10 @@ func NewPTYSession(client *ssh.Client, emitter EventEmitter, connID string, cols
 	if opts.forwardAgent {
 		_ = agent.RequestAgentForwarding(session)
 	}
+	pipe := newOutputPipe(emitter, connID, opts)
 	if opts.x11 != nil {
 		if err := opts.x11.request(session); err != nil {
-			emitter.Emit("terminal:output:"+connID, "\r\n\x1b[33m[X11 forwarding: "+err.Error()+"]\x1b[0m\r\n")
+			pipe.emit("\r\n\x1b[33m[X11 forwarding: " + err.Error() + "]\x1b[0m\r\n")
 		}
 	}
 
@@ -99,8 +101,7 @@ func NewPTYSession(client *ssh.Client, emitter EventEmitter, connID string, cols
 
 	p := &PTYSession{session: session, stdin: stdin, done: make(chan struct{})}
 
-	pipe := newOutputPipe(emitter, connID, opts)
-	send, emit := pipe.send, pipe.emit
+	emit := pipe.emit
 
 	var wg sync.WaitGroup
 	wg.Add(2)
@@ -112,7 +113,7 @@ func NewPTYSession(client *ssh.Client, emitter EventEmitter, connID string, cols
 		wg.Wait()
 		pipe.flush()
 		close(p.done)
-		send("terminal:closed:" + connID)
+		pipe.closed()
 		if onExit != nil {
 			onExit(waitErr)
 		}

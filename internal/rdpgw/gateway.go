@@ -49,7 +49,7 @@ type Gateway struct {
 	errs     map[string]string       // last failure by tab id
 
 	chTickets map[string]*channelTicket
-	channels  map[string]*websocket.Conn // by attempt ID
+	channels  map[*channelTicket]*websocket.Conn
 }
 
 type ticket struct {
@@ -316,6 +316,10 @@ func (g *Gateway) Shutdown() {
 	for id := range g.attempts {
 		closed = append(closed, g.closeLocked(id))
 	}
+	for _, ws := range g.channels {
+		_ = ws.Close()
+	}
+	clear(g.chTickets)
 	srv := g.srv
 	g.mu.Unlock()
 	for _, attempt := range closed {

@@ -40,6 +40,25 @@ small, and needs no Electron or bundled browser.
 - **Containers**: open a shell in a Docker / Podman container or a Kubernetes pod in a new pane
 - **Telnet** and **serial ports** (baud, parity, stop bits) next to SSH
 
+### Agent chat and MCP
+
+Open a regular SSH terminal and choose **Agent** in the status bar to chat with a locally installed, signed-in Codex CLI or Claude Code. The CLI may send messages and tool results to its provider. Terminyxx runs each turn in a temporary directory with a private MCP endpoint. The panel keeps recent messages in memory and clears them when you close it, switch terminals, change providers or lock the app. A turn times out after five minutes.
+
+Use a current CLI with noninteractive mode and MCP support. Terminyxx checks PATH and `~/.local/bin`, plus common Homebrew paths on macOS and the bundled Codex executable on Windows and macOS. Windows needs a native executable. Restart Terminyxx after changing PATH.
+
+To use an **external MCP client** on this computer, select the SSH pane to share and open **Settings → MCP**.
+
+1. Choose **Generate and copy token**. Save the token securely and supply it to the client through the `TERMINYXX_MCP_TOKEN` environment variable. Only the digest is stored in Terminyxx. Replacing the token invalidates the previous one.
+2. Select Codex or Claude Code and merge the displayed configuration into the client's configuration file. The examples use Streamable HTTP at `http://127.0.0.1:47727/mcp` by default. Keep the token out of configuration files and shell history.
+3. Set permissions, choose **Start sharing**, then connect the client. Check the **MCP on** indicator and target before connecting. Anyone with the token on this computer can use the enabled tools while sharing is on. Click the indicator to stop sharing. Disconnecting, locking or quitting revokes the grant. Reconnecting requires a new grant.
+
+The two modes have independent permissions. Both default to asking for terminal reads and disabling commands.
+
+- **Read terminal** (`read_terminal`) shares recent rendered rows, including scrollback. The default is 50 rows, up to 200 rows and 64 KiB. Choose **Off**, **Ask every time** to preview a snapshot, or **Allow** to share without prompting. Masking recognized secrets is best effort.
+- **Run commands** (`run_command`) requires approval for each command. A separate SSH channel runs it with the connected user's privileges in a fresh noninteractive shell. The command can change remote files and returns output even when terminal reads are off. Output is capped at 32 KiB per stream. Closing the channel after cancellation or the 30-second timeout may leave a remote process running.
+
+Only the selected live SSH connection is available. The tools do not expose saved profiles, credentials, other panes, SFTP-only sessions, container panes, RDP or serial and Telnet connections.
+
 ### SFTP
 - Dual-pane **Total Commander-style** file manager (F3 / F5 / F6 / F7 / F8, multi-select, drag between panes)
 - Recursive, concurrent transfers with progress and cancel; drop files from Explorer / Finder to upload

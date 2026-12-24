@@ -31,6 +31,7 @@ export interface AppSettings {
     cursorBlink: boolean;
   };
   terminal: {
+    webgl: boolean;
     scrollback: number;
     copyOnSelect: boolean;
     rightClick: 'menu' | 'paste';
@@ -221,6 +222,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
     cursorBlink: true,
   },
   terminal: {
+    webgl: true,
     scrollback: 10000,
     copyOnSelect: false,
     rightClick: 'menu',
@@ -278,6 +280,7 @@ function normalize(raw: unknown): AppSettings {
       cursorBlink: !!a.cursorBlink,
     },
     terminal: {
+      webgl: t.webgl !== false,
       scrollback: clamp(t.scrollback, 500, 200000, 10000),
       copyOnSelect: !!t.copyOnSelect,
       rightClick: t.rightClick === 'paste' ? 'paste' : 'menu',

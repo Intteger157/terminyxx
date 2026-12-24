@@ -226,7 +226,9 @@ func TestVaultBiometricRetentionAndLockedRewrap(t *testing.T) {
 	if !l.LockNow() || !v.hasKey {
 		t.Fatal("biometric lock lost key")
 	}
-	l.UnlockVerified()
+	if err := l.UnlockVerified(); err != nil {
+		t.Fatal(err)
+	}
 	if l.Locked() || string(v.dek) != key {
 		t.Fatal("verified unlock lost key")
 	}

@@ -9,8 +9,11 @@ import type { MenuEntry } from '../ui/ContextMenu';
 import { EventsOn } from '../../../wailsjs/runtime/runtime';
 import { useAppLock } from '../../lib/appLock';
 import { inputTargets } from '../../lib/broadcast';
-import { OpenURL, SSHResizePTY, SSHStartShell, SSHWriteInput } from '../../../wailsjs/go/main/App';
-import { fontStack, getSettings, subscribeSettings } from '../../lib/settings';
+import { registerScreen } from '../../lib/mcp';
+import { OpenURL, SSHResizePTY, SSHStartShell, SSHWriteInput, TerminalOutputURL } from '../../../wailsjs/go/main/App';
+import { fontStack, getSettings, subscribeSettings, useSettings } from '../../lib/settings';
+import { openTerminalOutput } from '../../lib/terminalOutput';
+import { enableWebgl } from '../../lib/terminalWebgl';
 import type { AppSettings } from '../../lib/settings';
 import { themeById } from '../../lib/themes';
 import { OutputHighlighter, compileRules } from '../../lib/highlight';
@@ -46,10 +49,13 @@ export function XTermWrapper({ connectionId, visible, focused, connected, menuEx
   const termRef = useRef<Terminal | null>(null);
   const fitRef = useRef<FitAddon | null>(null);
   const { locked } = useAppLock();
+  const webgl = useSettings().terminal.webgl;
+  const outputRef = useRef<ReturnType<typeof openTerminalOutput> | null>(null);
   const startedOnce = useRef(false);
   const droppedOnce = useRef(false);
   const copyPasteRef = useRef<{ copy: () => boolean; paste: () => void; term: Terminal } | null>(null);
   const highlighterRef = useRef<OutputHighlighter | null>(null);
+  const screenRef = useRef<ReturnType<typeof registerScreen> | null>(null);
   const openMenu = useContextMenu();
 
   // Create the terminal and subscribe to output before the shell starts,
@@ -115,7 +121,12 @@ export function XTermWrapper({ connectionId, visible, focused, connected, menuEx
       return compiled;
     });
     highlighterRef.current = highlighter;
-    const offOutput = EventsOn(`terminal:output:${connectionId}`, (data: string) => term.write(highlighter.process(data)));
+    const screen = registerScreen(connectionId, term, () => new Terminal({
+      cols: term.cols, rows: term.rows, scrollback: Math.min(200, term.options.scrollback ?? 200),
+    }), highlighter);
+    screenRef.current = screen;
+    const offOutput = EventsOn(`terminal:output:${connectionId}`, (data: string, generation = 0) =>
+      screen.write(data, generation));
 
     // Settings changes apply to open terminals right away.
     let applied = getSettings();
@@ -237,6 +248,7 @@ export function XTermWrapper({ connectionId, visible, focused, connected, menuEx
     // happened elsewhere used to leave the PTY at a stale size, e.g. the
     // tiny one a reconnect started the new shell with.
     term.onResize(({ cols, rows }) => {
+      screen.resize(cols, rows);
       onSizeRef.current?.(cols, rows);
       SSHResizePTY(connectionId, cols, rows).catch(() => {});
     });
@@ -261,13 +273,31 @@ export function XTermWrapper({ connectionId, visible, focused, connected, menuEx
       cancelAnimationFrame(frame);
       observer.disconnect();
       container.removeEventListener('paste', onNativePaste, true);
+      outputRef.current?.close();
+      outputRef.current = null;
       offOutput();
       offSettings();
+      screen.dispose();
+      screenRef.current = null;
       term.dispose();
       termRef.current = null;
       fitRef.current = null;
     };
   }, [connectionId]);
+
+  useEffect(() => {
+    if (visible && webgl && termRef.current) return enableWebgl(termRef.current);
+  }, [connectionId, visible, webgl]);
+
+  // The Wails disconnect event can overtake the last WebSocket frames.
+  // Let Go close the socket. Retire it before the next connection starts.
+  useEffect(() => {
+    if (connected) return;
+    return () => {
+      outputRef.current?.close();
+      outputRef.current = null;
+    };
+  }, [connected, connectionId]);
 
   // Start (or, after a reconnect, restart) the shell once connected.
   useEffect(() => {
@@ -282,7 +312,17 @@ export function XTermWrapper({ connectionId, visible, focused, connected, menuEx
     } catch {
       // container may be hidden; default size is fine
     }
-    const startShell = () => {
+    // Keep the channel across lock/unlock. Go holds output behind the gate.
+    const highlighter = highlighterRef.current!;
+    const screen = screenRef.current!;
+    const output = outputRef.current ??= openTerminalOutput(
+      () => TerminalOutputURL(connectionId),
+      (data, done, generation) => screen.write(data, generation, done),
+    );
+    let cancelled = false;
+    const startShell = async () => {
+      await output.ready;
+      if (cancelled) return;
       startedOnce.current = true;
       SSHStartShell(connectionId, term.cols, term.rows)
         .then(() => {
@@ -297,18 +337,17 @@ export function XTermWrapper({ connectionId, visible, focused, connected, menuEx
         });
     };
     if (!droppedOnce.current) {
-      startShell();
-      return;
+      void startShell();
+      return () => { cancelled = true; };
     }
 
     // The old application may have lost its connection before turning off
     // tracking. Apply the reset in output order and keep the scrollback.
-    highlighterRef.current?.reset();
-    let cancelled = false;
+    highlighter.reset();
     term.write(`${RESET_MOUSE_TRACKING}\r\n\x1b[2m── reconnected ──\x1b[0m\r\n`, () => {
       if (cancelled) return;
       droppedOnce.current = false;
-      startShell();
+      void startShell();
     });
     return () => { cancelled = true; };
   }, [connected, connectionId, locked]);
@@ -365,7 +404,7 @@ export function XTermWrapper({ connectionId, visible, focused, connected, menuEx
       { label: 'Paste', icon: <ClipboardPaste size={13} />, hint: `${modKeyLabel}+V`, onSelect: api.paste },
       { type: 'separator' },
       { label: 'Select all', icon: <TextSelect size={13} />, onSelect: () => { term.selectAll(); term.focus(); } },
-      { label: 'Clear screen', icon: <Eraser size={13} />, onSelect: () => { term.clear(); term.focus(); } },
+      { label: 'Clear screen', icon: <Eraser size={13} />, onSelect: () => { screenRef.current?.clear(); term.focus(); } },
       ...(trackingMouse ? [{
         label: 'Reset mouse tracking',
         icon: <MouseOff size={13} />,

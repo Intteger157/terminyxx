@@ -61,8 +61,12 @@ export async function saveIdentity(i: Identity): Promise<void> {
 }
 
 export async function deleteIdentity(id: string): Promise<void> {
-  await DeleteIdentity(id);
-  await reloadIdentities();
+  try {
+    await DeleteIdentity(id);
+  } finally {
+    // Keychain cleanup can fail after the database commit.
+    await reloadIdentities();
+  }
 }
 
 /** Short description of an identity's login, e.g. "deploy · key". */

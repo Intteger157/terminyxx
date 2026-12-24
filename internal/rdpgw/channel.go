@@ -20,7 +20,8 @@ import (
 const channelTicketTTL = 5 * time.Minute
 
 type channelTicket struct {
-	attempt *Attempt
+	attempt *Attempt // nil for channels independent of RDP
+	ctx     context.Context
 	handler ChannelHandler
 	expires time.Time
 }
@@ -40,6 +41,27 @@ func (a *Attempt) IssueChannel(handler ChannelHandler, cleanup func()) (string, 
 	if a.driveIssued || handler == nil {
 		return "", errors.New("cannot issue RDP drive ticket")
 	}
+	url, err := g.issueChannelLocked(&channelTicket{attempt: a, ctx: a.ctx, handler: handler, expires: time.Now().Add(channelTicketTTL)})
+	if err != nil {
+		return "", err
+	}
+	a.driveCleanup = cleanup
+	a.driveIssued = true
+	return url, nil
+}
+
+// IssueTerminalChannel shares the loopback listener and origin checks without
+// creating an RDP attempt. The handler is bound to one terminal session.
+func (g *Gateway) IssueTerminalChannel(ctx context.Context, handler ChannelHandler) (string, error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.stopped || ctx.Err() != nil || handler == nil {
+		return "", errors.New("terminal channel unavailable")
+	}
+	return g.issueChannelLocked(&channelTicket{ctx: ctx, handler: handler, expires: time.Now().Add(ticketTTL)})
+}
+
+func (g *Gateway) issueChannelLocked(ticket *channelTicket) (string, error) {
 	addr, err := g.ensureListening()
 	if err != nil {
 		return "", err
@@ -54,13 +76,11 @@ func (a *Attempt) IssueChannel(handler ChannelHandler, cleanup func()) (string, 
 		g.chTickets = map[string]*channelTicket{}
 	}
 	for k, t := range g.chTickets {
-		if now.After(t.expires) || t.attempt == a {
+		if now.After(t.expires) || t.ctx.Err() != nil {
 			delete(g.chTickets, k)
 		}
 	}
-	g.chTickets[token] = &channelTicket{attempt: a, handler: handler, expires: now.Add(channelTicketTTL)}
-	a.driveCleanup = cleanup
-	a.driveIssued = true
+	g.chTickets[token] = ticket
 	return "ws://" + addr + "/channel?t=" + token, nil
 }
 
@@ -70,7 +90,7 @@ func (g *Gateway) takeChannel(token string) *channelTicket {
 	for k, t := range g.chTickets {
 		if subtle.ConstantTimeCompare([]byte(k), []byte(token)) == 1 {
 			delete(g.chTickets, k)
-			if time.Now().After(t.expires) || t.attempt.ctx.Err() != nil {
+			if time.Now().After(t.expires) || t.ctx.Err() != nil {
 				return nil
 			}
 			return t
@@ -98,37 +118,36 @@ func (g *Gateway) serveChannel(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ws.SetReadLimit(maxMessage)
-	a := t.attempt
 	g.mu.Lock()
-	if a.ctx.Err() != nil {
+	if g.stopped || t.ctx.Err() != nil {
 		g.mu.Unlock()
 		_ = ws.Close()
 		return
 	}
 	if g.channels == nil {
-		g.channels = map[string]*websocket.Conn{}
+		g.channels = map[*channelTicket]*websocket.Conn{}
 	}
-	g.channels[a.id] = ws
+	g.channels[t] = ws
 	g.mu.Unlock()
 	defer func() {
 		_ = ws.Close()
 		g.mu.Lock()
-		if g.channels[a.id] == ws {
-			delete(g.channels, a.id)
-		}
+		delete(g.channels, t)
 		g.mu.Unlock()
 	}()
-	t.handler(a.ctx, ws)
+	t.handler(t.ctx, ws)
 }
 
 // closeChannelsLocked closes the side channels of tabID. The caller holds g.mu.
 func (g *Gateway) closeChannelsLocked(tabID string) {
-	if c := g.channels[tabID]; c != nil {
-		_ = c.Close()
+	for t, c := range g.channels {
+		if t.attempt != nil && t.attempt.id == tabID {
+			_ = c.Close()
+			delete(g.channels, t)
+		}
 	}
-	delete(g.channels, tabID)
 	for k, t := range g.chTickets {
-		if t.attempt.id == tabID {
+		if t.attempt != nil && t.attempt.id == tabID {
 			delete(g.chTickets, k)
 		}
 	}

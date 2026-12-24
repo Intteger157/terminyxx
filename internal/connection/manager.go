@@ -114,6 +114,7 @@ func (m *ConnectionManager) ConnectWithDiagnostic(req ConnectRequest) (SSHDiagno
 	old := m.connections[req.ID]
 	oldStream := m.streams[req.ID]
 	delete(m.streams, req.ID)
+	conn.output.generation = sshGeneration.Add(1)
 	m.connections[req.ID] = conn
 	m.mu.Unlock()
 	if old != nil {
@@ -380,50 +381,85 @@ func (m *ConnectionManager) SetRecordingsDir(dir string) {
 	m.mu.Unlock()
 }
 
+// A late failure from a previous recorder must never detach its replacement.
+func recordingStopped(slot *atomic.Pointer[recording.Recorder], emitter EventEmitter, id string) func(*recording.Recorder, error) {
+	return func(r *recording.Recorder, err error) {
+		if !slot.CompareAndSwap(r, nil) {
+			return
+		}
+		reason := "write-error"
+		if errors.Is(err, recording.ErrLimit) {
+			reason = "limit"
+		}
+		emitter.Emit("recording:stopped", id, reason)
+	}
+}
+
+func startRecording(slot *atomic.Pointer[recording.Recorder], emitter EventEmitter, id, dir, title string, cols, rows int) (string, error) {
+	if slot.Load() != nil {
+		return "", errors.New("already recording")
+	}
+	r, name, err := recording.StartWithNotify(dir, title, cols, rows, recordingStopped(slot, emitter, id))
+	if err != nil {
+		return "", errors.New("could not start recording; check the recording folder and available disk space")
+	}
+	if !slot.CompareAndSwap(nil, r) {
+		r.Close()
+		return "", errors.New("already recording")
+	}
+	return name, nil
+}
+
 // StartRecording records the session of connection id; it returns the file name.
 func (m *ConnectionManager) StartRecording(id, title string) (string, error) {
-	if st := m.stream(id); st != nil {
-		m.mu.RLock()
-		dir := m.recordingsDir
-		m.mu.RUnlock()
-		if dir == "" {
-			return "", errors.New("recordings folder is not configured")
-		}
-		if st.rec.Load() != nil {
-			return "", errors.New("already recording")
-		}
-		r, name, err := recording.Start(dir, title, 120, 30)
-		if err != nil {
-			return "", err
-		}
-		st.rec.Store(r)
-		return name, nil
-	}
-	conn, err := m.get(id)
-	if err != nil {
-		return "", err
-	}
 	m.mu.RLock()
 	dir := m.recordingsDir
+	st, conn := m.streams[id], m.connections[id]
 	m.mu.RUnlock()
 	if dir == "" {
 		return "", errors.New("recordings folder is not configured")
 	}
-	return conn.StartRecording(dir, title)
+	// Opening the file may block. Recheck ownership after publishing it
+	// in case a disconnect raced with startup.
+	if st != nil {
+		name, err := startRecording(&st.rec, st.emitter, id, dir, title, 120, 30)
+		if err == nil && m.stream(id) != st {
+			if r := st.rec.Swap(nil); r != nil {
+				r.Close()
+			}
+			return "", ErrNotFound
+		}
+		return name, err
+	}
+	if conn == nil {
+		return "", ErrNotFound
+	}
+	name, err := conn.StartRecording(dir, title)
+	if current, _ := m.get(id); err == nil && current != conn {
+		conn.StopRecording()
+		return "", ErrNotFound
+	}
+	return name, err
 }
 
 func (m *ConnectionManager) StopRecording(id string) error {
+	var r *recording.Recorder
 	if st := m.stream(id); st != nil {
-		if r := st.rec.Swap(nil); r != nil {
-			r.Close()
+		r = st.rec.Swap(nil)
+	} else {
+		conn, err := m.get(id)
+		if err != nil {
+			return err
 		}
+		r = conn.rec.Swap(nil)
+	}
+	if r == nil {
 		return nil
 	}
-	conn, err := m.get(id)
-	if err != nil {
+	if err := r.Finish(); err != nil {
 		return err
 	}
-	conn.StopRecording()
+	m.emitter.Emit("recording:stopped", id, "saved")
 	return nil
 }
 

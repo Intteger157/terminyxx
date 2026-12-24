@@ -18,11 +18,14 @@ const (
 	argonTime    = 3
 	argonMemory  = 64 * 1024 // KiB
 	argonThreads = 4
+	argonSaltLen = 16
 	argonKeyLen  = 32
 	minPassword  = 6
 )
 
 var (
+	hashPrefix         = fmt.Sprintf("$argon2id$v=%d$m=%d,t=%d,p=%d$", argon2.Version, argonMemory, argonTime, argonThreads)
+	errInvalidHash     = errors.New("invalid or unsupported master password hash")
 	ErrWrongPassword   = errors.New("wrong password")
 	ErrNotConfigured   = errors.New("no master password is set")
 	ErrPasswordTooWeak = fmt.Errorf("the master password must be at least %d characters", minPassword)
@@ -207,8 +210,19 @@ func (l *Lock) Unlock(password string) error {
 }
 
 // UnlockVerified unlocks after the OS confirmed the user (biometrics).
-func (l *Lock) UnlockVerified() {
+func (l *Lock) UnlockVerified() error {
 	l.mu.Lock()
+	if l.hash == "" {
+		l.mu.Unlock()
+		return ErrNotConfigured
+	}
+	// A damaged lock record must not become an alternative unlock path.
+	_, digest, err := decodePasswordHash(l.hash)
+	if err != nil {
+		l.mu.Unlock()
+		return err
+	}
+	clear(digest)
 	wasLocked := l.locked
 	l.locked = false
 	l.failures = 0
@@ -217,6 +231,7 @@ func (l *Lock) UnlockVerified() {
 	if wasLocked {
 		l.notify(false)
 	}
+	return nil
 }
 
 // Verify checks password without changing the lock state (e.g. before
@@ -386,40 +401,47 @@ func (l *Lock) notify(locked bool) {
 }
 
 func hashPassword(password string) (string, error) {
-	salt := make([]byte, 16)
+	salt := make([]byte, argonSaltLen)
 	if _, err := rand.Read(salt); err != nil {
 		return "", err
 	}
 	key := argon2.IDKey([]byte(password), salt, argonTime, argonMemory, argonThreads, argonKeyLen)
 	defer clear(key)
 	b64 := base64.RawStdEncoding
-	return fmt.Sprintf("$argon2id$v=%d$m=%d,t=%d,p=%d$%s$%s",
-		argon2.Version, argonMemory, argonTime, argonThreads, b64.EncodeToString(salt), b64.EncodeToString(key)), nil
+	return hashPrefix + b64.EncodeToString(salt) + "$" + b64.EncodeToString(key), nil
+}
+
+// All released lock records use this exact PHC profile. Add future profiles
+// explicitly; never let stored values select the KDF cost or output length.
+func decodePasswordHash(encoded string) ([]byte, []byte, error) {
+	b64 := base64.RawStdEncoding.Strict()
+	saltLen := b64.EncodedLen(argonSaltLen)
+	if len(encoded) != len(hashPrefix)+saltLen+1+b64.EncodedLen(argonKeyLen) || !strings.HasPrefix(encoded, hashPrefix) {
+		return nil, nil, errInvalidHash
+	}
+	fields := encoded[len(hashPrefix):]
+	if fields[saltLen] != '$' {
+		return nil, nil, errInvalidHash
+	}
+	salt, err := b64.DecodeString(fields[:saltLen])
+	if err != nil || len(salt) != argonSaltLen {
+		return nil, nil, errInvalidHash
+	}
+	want, err := b64.DecodeString(fields[saltLen+1:])
+	if err != nil || len(want) != argonKeyLen {
+		clear(want)
+		return nil, nil, errInvalidHash
+	}
+	return salt, want, nil
 }
 
 func verifyHash(encoded, password string) (bool, error) {
-	parts := strings.Split(encoded, "$")
-	if len(parts) != 6 || parts[1] != "argon2id" {
-		return false, errors.New("unsupported password hash")
+	salt, want, err := decodePasswordHash(encoded)
+	if err != nil {
+		return false, err
 	}
-	var version int
-	var m uint32
-	var t uint32
-	var p uint8
-	if _, err := fmt.Sscanf(parts[2], "v=%d", &version); err != nil || version != argon2.Version {
-		return false, errors.New("unsupported password hash version")
-	}
-	if _, err := fmt.Sscanf(parts[3], "m=%d,t=%d,p=%d", &m, &t, &p); err != nil {
-		return false, errors.New("corrupt password hash")
-	}
-	b64 := base64.RawStdEncoding
-	salt, err1 := b64.DecodeString(parts[4])
-	want, err2 := b64.DecodeString(parts[5])
-	if err1 != nil || err2 != nil {
-		return false, errors.New("corrupt password hash")
-	}
-	got := argon2.IDKey([]byte(password), salt, t, m, p, uint32(len(want)))
-	defer clear(got)
 	defer clear(want)
+	got := argon2.IDKey([]byte(password), salt, argonTime, argonMemory, argonThreads, argonKeyLen)
+	defer clear(got)
 	return subtle.ConstantTimeCompare(got, want) == 1, nil
 }

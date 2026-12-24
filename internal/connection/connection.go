@@ -1,6 +1,7 @@
 package connection
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -47,6 +48,7 @@ type ManagedConnection struct {
 	sftp    *SFTPBridge
 	state   ConnectionState
 	emitter EventEmitter
+	output  terminalOutput
 	stop    chan struct{}
 	once    sync.Once
 
@@ -73,6 +75,9 @@ type ManagedConnection struct {
 	// typed into the shell right after it starts.
 	charset encoding.Encoding
 	startup string
+
+	container bool
+	target    string
 }
 
 // dialSSH connects to req, going through req.Jump (ProxyJump) first. It
@@ -283,6 +288,9 @@ func newManagedConnection(req ConnectRequest, m *ConnectionManager, report *SSHD
 		return nil, err
 	}
 	c := &ManagedConnection{
+		container: req.Container != nil,
+		target:    req.Username + "@" + net.JoinHostPort(req.Host, strconv.Itoa(cmp.Or(req.Port, 22))),
+
 		ID:      req.ID,
 		client:  client,
 		jumps:   jumps,
@@ -388,7 +396,7 @@ func (c *ManagedConnection) StartShell(cols, rows int) error {
 	}
 	c.noteSize(cols, rows)
 	client := c.client
-	opts := ptyOptions{gate: c.gate, mask: c.mask, forwardAgent: c.agentConn != nil, x11: c.x11, recorder: c.rec.Load, charset: c.charset}
+	opts := ptyOptions{gate: c.gate, output: &c.output, mask: c.mask, forwardAgent: c.agentConn != nil, x11: c.x11, recorder: c.rec.Load, charset: c.charset}
 	pty, err := NewPTYSession(client, c.emitter, c.ID, cols, rows, opts, func(err error) {
 		// Shell exited (e.g. `exit`): drop the whole connection.
 		var exitErr *ssh.ExitError
@@ -472,6 +480,7 @@ func (c *ManagedConnection) SFTP() (*SFTPBridge, error) {
 }
 
 func (c *ManagedConnection) Close() error {
+	c.output.close()
 	c.once.Do(func() { close(c.stop) })
 	c.StopRecording()
 	c.closeTunnels()
@@ -522,27 +531,17 @@ func (c *ManagedConnection) noteSize(cols, rows int) {
 
 // StartRecording begins saving the session to dir and returns the file name.
 func (c *ManagedConnection) StartRecording(dir, title string) (string, error) {
-	if c.rec.Load() != nil {
-		return "", errors.New("already recording")
-	}
 	c.sizeMu.Lock()
 	cols, rows := c.cols, c.rows
 	c.sizeMu.Unlock()
-	r, name, err := recording.Start(dir, title, cols, rows)
-	if err != nil {
-		return "", err
-	}
-	if !c.rec.CompareAndSwap(nil, r) {
-		r.Close()
-		return "", errors.New("already recording")
-	}
-	return name, nil
+	return startRecording(&c.rec, c.emitter, c.ID, dir, title, cols, rows)
 }
 
 // StopRecording ends the recording, if any.
 func (c *ManagedConnection) StopRecording() {
-	if r := c.rec.Swap(nil); r != nil {
+	if r := c.rec.Load(); r != nil {
 		r.Close()
+		c.rec.CompareAndSwap(r, nil)
 	}
 }
 

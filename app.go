@@ -43,6 +43,7 @@ type App struct {
 	rdpgw   *rdpgw.Gateway
 	stop    chan struct{}
 	sec     securityState
+	mcp     mcpState
 	files   *filesink.Sink
 
 	recordingsDir string
@@ -123,6 +124,7 @@ func (a *App) watchScreenSharing() {
 }
 
 func (a *App) shutdown(ctx context.Context) {
+	a.stopMCPAccess()
 	if a.stop != nil {
 		close(a.stop)
 	}
@@ -586,6 +588,18 @@ func (a *App) SaveSSHTunnel(profileID, connectionID, tunnelID string) error {
 
 func (a *App) SSHDisconnect(id string) error {
 	return a.connMgr.Disconnect(id)
+}
+
+// TerminalOutputURL issues a single-use output channel before shell startup.
+func (a *App) TerminalOutputURL(id string) (string, error) {
+	if err := a.guard(); err != nil {
+		return "", err
+	}
+	handler, err := a.connMgr.TerminalChannel(id)
+	if err != nil {
+		return "", err
+	}
+	return a.rdpgw.IssueTerminalChannel(a.ctx, handler)
 }
 
 // SSHStartShell opens the PTY; the terminal calls it once it is listening
