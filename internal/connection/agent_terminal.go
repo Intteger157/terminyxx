@@ -80,6 +80,7 @@ func (m *ConnectionManager) AgentTerminal(id string) (*AgentTerminal, error) {
 func (t *AgentTerminal) Done() <-chan struct{} { return t.conn.stop }
 func (t *AgentTerminal) Target() string        { return t.conn.target }
 func (t *AgentTerminal) Generation() uint64    { return t.conn.output.generation }
+func (t *AgentTerminal) ProfileID() string     { return t.conn.agentProfileID }
 func (t *AgentTerminal) HostID() string        { return t.conn.agentHostID }
 
 func (t *AgentTerminal) Check() error {
@@ -169,77 +170,111 @@ func (t *AgentTerminal) Run(ctx context.Context, command string, show bool) (Com
 	return result, err
 }
 
-// run executes in a separate channel on the existing SSH transport. Closing
-// the channel on cancellation must never close the user's interactive shell.
 func (t *AgentTerminal) run(ctx context.Context, command string) (CommandResult, error) {
-	var zero CommandResult
-	if err := t.Check(); err != nil {
-		return zero, err
-	}
 	c := t.conn
-	client := c.Client()
-	if client == nil {
-		return zero, ErrNotFound
-	}
 	if c.charset != nil {
 		var err error
 		command, err = c.charset.NewEncoder().String(command)
 		if err != nil {
-			return zero, errors.New("command cannot be represented in the host charset")
+			return CommandResult{}, errors.New("command cannot be represented in the host charset")
 		}
 	}
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	type reply struct {
-		result CommandResult
-		err    error
+	const limit = 32 << 10
+	var stdout, stderr bytes.Buffer
+	err := t.execSession(ctx, command, nil, &capWriter{w: &stdout, n: limit + 1}, &capWriter{w: &stderr, n: limit + 1})
+	var result CommandResult
+	if err != nil {
+		var exit *ssh.ExitError
+		if !errors.As(err, &exit) {
+			return CommandResult{}, err
+		}
+		result.ExitCode = exit.ExitStatus()
 	}
-	done := make(chan reply, 1)
+	read := func(b *bytes.Buffer) string {
+		if b.Len() > limit {
+			result.Truncated = true
+			b.Truncate(limit)
+		}
+		data, _ := io.ReadAll(decodeReader(b, c.charset))
+		return t.MaskAgentText(string(data))
+	}
+	result.Stdout = read(&stdout)
+	result.Stderr = read(&stderr)
+	return result, nil
+}
+
+// CLI traffic is UTF-8 regardless of the interactive terminal's charset.
+// Never mirror stdin (which can carry a token) or CLI diagnostics.
+func (t *AgentTerminal) RunCLI(ctx context.Context, command, input string, limit int) (string, error) {
+	var out strings.Builder
+	if err := t.execSession(ctx, command, strings.NewReader(input), &capWriter{w: &out, n: limit + 1}, io.Discard); err != nil {
+		return "", err
+	}
+	if out.Len() > limit {
+		return "", errors.New("agent reply too large")
+	}
+	return out.String(), nil
+}
+
+// RunAgentProcess keeps stdin open across requests and never writes through the PTY.
+func (t *AgentTerminal) RunAgentProcess(ctx context.Context, command string, input io.Reader, output io.Writer) error {
+	return t.execSession(ctx, command, input, output, io.Discard)
+}
+
+// Use a separate SSH channel. Cancellation must never close the interactive
+// shell. Only consume the buffers after a completed Run or an exit status.
+func (t *AgentTerminal) execSession(ctx context.Context, command string, stdin io.Reader, stdout, stderr io.Writer) error {
+	if err := t.Check(); err != nil {
+		return err
+	}
+	client := t.conn.Client()
+	if client == nil {
+		return ErrNotFound
+	}
+	done := make(chan error, 1)
 	go func() {
 		session, err := client.NewSession()
 		if err != nil {
-			done <- reply{err: errors.New("cannot open SSH exec channel")}
+			done <- errors.New("cannot open SSH exec channel")
 			return
 		}
 		defer session.Close()
 		stop := context.AfterFunc(ctx, func() { _ = session.Close() })
 		defer stop()
 		if ctx.Err() != nil || t.Check() != nil {
-			done <- reply{err: ErrNotFound}
+			done <- ErrNotFound
 			return
 		}
-		const limit = 32 << 10
-		var stdout, stderr bytes.Buffer
-		session.Stdout = &capWriter{w: &stdout, n: limit + 1}
-		session.Stderr = &capWriter{w: &stderr, n: limit + 1}
-		var result CommandResult
-		if err = session.Run(command); err != nil {
-			var exit *ssh.ExitError
-			if !errors.As(err, &exit) {
-				done <- reply{err: errors.New("SSH command did not complete")}
+		session.Stdout, session.Stderr = stdout, stderr
+		var writer io.WriteCloser
+		if stdin != nil {
+			writer, err = session.StdinPipe()
+			if err != nil {
+				done <- err
 				return
 			}
-			result.ExitCode = exit.ExitStatus()
 		}
-		read := func(b *bytes.Buffer) string {
-			if b.Len() > limit {
-				result.Truncated = true
-				b.Truncate(limit)
+		if err = session.Start(command); err == nil {
+			if writer != nil {
+				go func() { defer writer.Close(); _, _ = io.Copy(writer, stdin) }()
 			}
-			data, _ := io.ReadAll(decodeReader(b, c.charset))
-			return t.MaskAgentText(string(data))
+			err = session.Wait()
 		}
-		result.Stdout = read(&stdout)
-		result.Stderr = read(&stderr)
-		done <- reply{result, nil}
+		var exit *ssh.ExitError
+		if err != nil && !errors.As(err, &exit) {
+			err = errors.New("SSH command did not complete")
+		}
+		done <- err
 	}()
 	select {
 	case <-ctx.Done():
-		return zero, ctx.Err()
-	case r := <-done:
+		return ctx.Err()
+	case err := <-done:
 		if err := t.Check(); err != nil {
-			return zero, err
+			return err
 		}
-		return r.result, r.err
+		return err
 	}
 }

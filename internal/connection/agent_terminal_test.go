@@ -3,10 +3,83 @@ package connection
 import (
 	"context"
 	"errors"
+	"io"
+	"net/http"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
+
+func TestAgentRemoteChannel(t *testing.T) {
+	m, id := connected(t)
+	must(t, m.StartShell(id, 80, 24))
+	term, err := m.AgentTerminal(id)
+	must(t, err)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	input := "first line\nПривет! $()\n"
+	got, err := term.RunCLI(ctx, "test-cli", input, len(input))
+	if err != nil || got != input {
+		t.Fatal("CLI stdin/stdout changed or included diagnostics", err)
+	}
+	if _, err := term.RunCLI(ctx, "test-cli", input, len(input)-1); err == nil {
+		t.Fatal("oversized CLI reply accepted")
+	}
+	// A process must be able to answer before stdin closes, then accept
+	// more requests on the very same SSH channel.
+	in, writer := io.Pipe()
+	out, stdout := io.Pipe()
+	defer in.Close()
+	defer out.Close()
+	result := make(chan error, 1)
+	go func() {
+		err := term.RunAgentProcess(ctx, "test-cli", in, stdout)
+		stdout.CloseWithError(err)
+		result <- err
+	}()
+	for _, line := range []string{"first\n", "second\n"} {
+		_, err = io.WriteString(writer, line)
+		must(t, err)
+		buf := make([]byte, len(line))
+		_, err = io.ReadFull(out, buf)
+		must(t, err)
+		if string(buf) != line {
+			t.Fatal("interactive agent stream changed")
+		}
+	}
+	writer.Close()
+	must(t, <-result)
+	ln, err := term.ListenAgent(ctx)
+	must(t, err)
+	server := http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		io.WriteString(w, r.Host)
+	})}
+	go server.Serve(ln)
+	defer server.Close()
+	addr := ln.Addr().String()
+	for range 2 {
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+addr+"/mcp", nil)
+		must(t, err)
+		resp, err := http.DefaultClient.Do(req)
+		must(t, err)
+		body, err := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		must(t, err)
+		if string(body) != addr || !strings.HasPrefix(addr, "127.0.0.1:") {
+			t.Fatal("unexpected forwarded endpoint")
+		}
+	}
+	cancel()
+	must(t, term.Check())
+	m.SetLocked(true)
+	if _, err := term.ListenAgent(t.Context()); !errors.Is(err, ErrLocked) {
+		t.Fatal("opened a remote listener while locked")
+	}
+	if _, err := term.RunCLI(t.Context(), "test-cli", "", 16); !errors.Is(err, ErrLocked) {
+		t.Fatal("ran a remote CLI while locked")
+	}
+}
 
 func TestAgentTerminal(t *testing.T) {
 	server := newTestServer(t, serverOpts{password: "secret"})

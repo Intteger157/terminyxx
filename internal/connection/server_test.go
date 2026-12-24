@@ -144,7 +144,7 @@ func handleSession(ch ssh.Channel, reqs <-chan *ssh.Request, fs sftp.Handlers, l
 		case "exec":
 			// Synthetic output only. Never invoke the system shell.
 			var data struct{ Command string }
-			if ssh.Unmarshal(req.Payload, &data) != nil || (data.Command != "test-agent-output" && data.Command != statsCommand) {
+			if ssh.Unmarshal(req.Payload, &data) != nil || (data.Command != "test-agent-output" && data.Command != statsCommand && data.Command != "test-cli") {
 				req.Reply(false, nil)
 				continue
 			}
@@ -152,6 +152,12 @@ func handleSession(ch ssh.Channel, reqs <-chan *ssh.Request, fs sftp.Handlers, l
 			req.Reply(true, nil)
 			go func() {
 				defer ch.Close()
+				if data.Command == "test-cli" {
+					io.WriteString(ch.Stderr(), "private diagnostic")
+					io.Copy(ch, ch)
+					ch.SendRequest("exit-status", false, ssh.Marshal(struct{ Status uint32 }{0}))
+					return
+				}
 				if data.Command == statsCommand {
 					io.WriteString(ch, sample1)
 					ch.SendRequest("exit-status", false, ssh.Marshal(struct{ Status uint32 }{0}))
@@ -329,7 +335,7 @@ type serverConnForwards struct {
 }
 
 func (s *serverConnForwards) handleGlobal(req *ssh.Request) {
-	if req.Type != "tcpip-forward" {
+	if req.Type != "tcpip-forward" && req.Type != "cancel-tcpip-forward" {
 		req.Reply(false, nil)
 		return
 	}
@@ -338,6 +344,18 @@ func (s *serverConnForwards) handleGlobal(req *ssh.Request) {
 		Port uint32
 	}
 	if ssh.Unmarshal(req.Payload, &p) != nil {
+		req.Reply(false, nil)
+		return
+	}
+	if req.Type == "cancel-tcpip-forward" {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		for _, ln := range s.listeners {
+			if ln.Addr().(*net.TCPAddr).Port == int(p.Port) {
+				req.Reply(ln.Close() == nil, nil)
+				return
+			}
+		}
 		req.Reply(false, nil)
 		return
 	}
