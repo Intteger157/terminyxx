@@ -3,6 +3,7 @@ package connection
 import (
 	"errors"
 	"math"
+	"strings"
 	"testing"
 	"time"
 )
@@ -49,6 +50,45 @@ SwapFree:        1024000 kB
   eth0: 1002000 100 0 0 0 0 0 0 501000 50 0 0 0 0 0 0
     lo: 999999 10 0 0 0 0 0 0 999999 10 0 0 0 0 0 0
 `
+
+func TestMonitorPreservesSSHLoginBanner(t *testing.T) {
+	s := newTestServer(t, serverOpts{password: "secret"})
+	m, rec, _ := newManager(t)
+	req := passwordReq(s, "tab")
+	req.Startup = "echo startup"
+	connectTrusted(t, m, req)
+	for _, socket := range []bool{true, false} {
+		if !socket {
+			must(t, m.Disconnect(req.ID))
+			must(t, m.Connect(req))
+		}
+		// A poll can race terminal setup or a reconnect using the same tab ID.
+		if _, err := m.HostStats(req.ID); err == nil {
+			t.Fatal("monitor ran before the shell")
+		}
+		want := testBanner + "\r\nout:echo startup\r\n$ "
+		if socket {
+			handler, err := m.TerminalChannel(req.ID)
+			must(t, err)
+			conn, err := m.get(req.ID)
+			must(t, err)
+			ws := terminalClient(t, handler, conn.output.generation)
+			must(t, m.StartShell(req.ID, 80, 24))
+			readTerminal(t, ws, want)
+		} else {
+			must(t, m.StartShell(req.ID, 80, 24))
+			rec.waitFor(t, "startup", func() bool { return strings.Contains(rec.output(req.ID), "out:echo startup") })
+			if !strings.HasPrefix(rec.output(req.ID), testBanner) {
+				t.Fatal("missing login banner on reconnect")
+			}
+		}
+		stats, err := m.HostStats(req.ID)
+		must(t, err)
+		if stats.Cores != 4 {
+			t.Fatal("monitor did not resume after shell startup")
+		}
+	}
+}
 
 func TestParseStats(t *testing.T) {
 	var m monitorState

@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -107,6 +108,8 @@ func serveConn(nc net.Conn, cfg *ssh.ServerConfig, fs sftp.Handlers) {
 		return
 	}
 	sc := &serverConnForwards{conn: sconn}
+	// Like OpenSSH, only the first session can receive the PAM login message.
+	var loginUsed atomic.Bool
 	go func() {
 		for req := range reqs {
 			sc.handleGlobal(req)
@@ -125,34 +128,42 @@ func serveConn(nc net.Conn, cfg *ssh.ServerConfig, fs sftp.Handlers) {
 		if err != nil {
 			continue
 		}
-		go handleSession(ch, chReqs, fs)
+		go handleSession(ch, chReqs, fs, &loginUsed)
 	}
 }
 
-func handleSession(ch ssh.Channel, reqs <-chan *ssh.Request, fs sftp.Handlers) {
+func handleSession(ch ssh.Channel, reqs <-chan *ssh.Request, fs sftp.Handlers, loginUsed *atomic.Bool) {
 	for req := range reqs {
 		switch req.Type {
 		case "pty-req", "env", "window-change":
 			req.Reply(true, nil)
 		case "shell":
+			first := !loginUsed.Swap(true)
 			req.Reply(true, nil)
-			go fakeShell(ch)
+			go fakeShell(ch, first)
 		case "exec":
 			// Synthetic output only. Never invoke the system shell.
 			var data struct{ Command string }
-			if ssh.Unmarshal(req.Payload, &data) != nil || data.Command != "test-agent-output" {
+			if ssh.Unmarshal(req.Payload, &data) != nil || (data.Command != "test-agent-output" && data.Command != statsCommand) {
 				req.Reply(false, nil)
 				continue
 			}
+			loginUsed.Store(true)
 			req.Reply(true, nil)
 			go func() {
 				defer ch.Close()
+				if data.Command == statsCommand {
+					io.WriteString(ch, sample1)
+					ch.SendRequest("exit-status", false, ssh.Marshal(struct{ Status uint32 }{0}))
+					return
+				}
 				io.WriteString(ch, "token=\x1b[32mexample\x1b[0m\n"+strings.Repeat("x", 33000))
 				io.WriteString(ch.Stderr(), "sample error")
 				ch.SendRequest("exit-status", false, ssh.Marshal(struct{ Status uint32 }{7}))
 			}()
 		case "subsystem":
 			if len(req.Payload) > 4 && string(req.Payload[4:]) == "sftp" {
+				loginUsed.Store(true)
 				req.Reply(true, nil)
 				go func() {
 					srv := sftp.NewRequestServer(ch, fs)
@@ -171,8 +182,12 @@ func handleSession(ch ssh.Channel, reqs <-chan *ssh.Request, fs sftp.Handlers) {
 
 // fakeShell writes a Cyrillic banner byte-by-byte (to exercise UTF-8
 // reassembly), then echoes lines until it reads "exit".
-func fakeShell(ch ssh.Channel) {
-	for _, b := range []byte(testBanner) {
+func fakeShell(ch ssh.Channel, first bool) {
+	banner := testBanner
+	if !first {
+		banner = "$ "
+	}
+	for _, b := range []byte(banner) {
 		ch.Write([]byte{b})
 	}
 	var line strings.Builder

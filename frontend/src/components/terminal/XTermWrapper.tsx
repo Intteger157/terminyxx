@@ -28,6 +28,7 @@ interface XTermWrapperProps {
   /** The pane that receives keyboard input. */
   focused: boolean;
   connected: boolean;
+  onShellSettled?: () => void;
   /** Extra context-menu entries (split actions). */
   menuExtras?: MenuEntry[];
   /** user@host, shown in clipboard prompts. */
@@ -37,7 +38,7 @@ interface XTermWrapperProps {
   onSize?: (cols: number, rows: number) => void;
 }
 
-export function XTermWrapper({ connectionId, visible, focused, connected, menuExtras, hostLabel, themeId, onSize }: XTermWrapperProps) {
+export function XTermWrapper({ connectionId, visible, focused, connected, onShellSettled, menuExtras, hostLabel, themeId, onSize }: XTermWrapperProps) {
   const themeRef = useRef(themeId);
   themeRef.current = themeId;
   const onSizeRef = useRef(onSize);
@@ -326,13 +327,17 @@ export function XTermWrapper({ connectionId, visible, focused, connected, menuEx
       startedOnce.current = true;
       SSHStartShell(connectionId, term.cols, term.rows)
         .then(() => {
+          if (cancelled) return;
+          onShellSettled?.();
           // Resizes sent while the shell was starting were dropped (no PTY
           // yet); give the new PTY the terminal's current size.
           if (termRef.current === term) SSHResizePTY(connectionId, term.cols, term.rows).catch(() => {});
         })
         .catch((err) => {
           // An unlock re-runs this effect. StartShell is idempotent.
-          if (String(err) === 'app is locked' || termRef.current !== term) return;
+          if (cancelled || String(err) === 'app is locked' || termRef.current !== term) return;
+          // A server refusing a PTY may still accept SFTP.
+          onShellSettled?.();
           term.write(`\r\n\x1b[31mFailed to start shell: ${err}\x1b[0m\r\n`);
         });
     };

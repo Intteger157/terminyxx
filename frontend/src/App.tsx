@@ -344,7 +344,7 @@ function App() {
           tabProfile = { ...tabProfile, password: res.typedPassword };
         }
       }
-      patchTab(tabId, { status: 'connected', started: true, profile: tabProfile });
+      patchTab(tabId, { status: 'connected', started: true, profile: tabProfile, shellPending: !tabProfile.sftpOnly });
       touchHost('ssh', profile.id);
     } catch (err) {
       const sshDiagnostic = err instanceof SSHConnectFailure ? err.diagnostic : undefined;
@@ -374,7 +374,7 @@ function App() {
     patchTab(id, { status: 'connecting', sshDiagnostic: undefined });
     try {
       await connectWithPrompts(id, profile, dialogs, { interactive: false, container: tab.container });
-      patchTab(id, { status: 'connected', started: true, retry: undefined });
+      patchTab(id, { status: 'connected', started: true, retry: undefined, shellPending: !tab.profile.sftpOnly });
       dialogs.toast(`Reconnected to ${tab.title}`, 'success');
     } catch (err) {
       if (!tabsRef.current.some((t) => t.id === id && t.retry)) return; // closed or cancelled meanwhile
@@ -1057,7 +1057,7 @@ function App() {
     { id: 'sync', group: 'Actions', label: 'Encrypted sync file (export / import hosts)', icon: <Settings size={14} />, keywords: 'backup restore transfer migrate cloud dropbox', run: () => setSettingsOpen('sync') },
     { id: 'telnet', group: 'Actions', label: 'New Telnet connection', icon: <Plus size={14} />, keywords: 'router switch network device', run: () => setStreamDialog({ kind: 'telnet' }) },
     { id: 'serial', group: 'Actions', label: 'New serial port connection', icon: <Plus size={14} />, keywords: 'com uart console usb tty baud', run: () => setStreamDialog({ kind: 'serial' }) },
-    ...(activeTab?.status === 'connected' && activeTab.profile && !activeTab.profile.sftpOnly
+    ...(activeTab?.status === 'connected' && activeTab.profile && !activeTab.profile.sftpOnly && !activeTab.shellPending
       ? [{ id: 'containers', group: 'Actions', label: 'Containers (Docker, Podman, Kubernetes)', icon: <SquareTerminal size={14} />, keywords: 'docker exec shell pod kubectl podman', run: () => setContainersFor(activeTab.id) } as PaletteItem]
       : []),
     { id: 'recordings', group: 'Actions', label: 'Session recordings', icon: <Circle size={14} />, keywords: 'record replay playback history log search asciinema', run: () => setRecordingsOpen(true) },
@@ -1212,6 +1212,7 @@ function App() {
                     visible={visible}
                     focused={focused}
                     connected={tab.status === 'connected'}
+                    onShellSettled={tab.shellPending ? () => patchTab(tab.id, { shellPending: false }) : undefined}
                     menuExtras={paneEntries(tab.id)}
                     hostLabel={tab.profile ? `${tab.profile.username}@${tab.profile.host}` : tab.host}
                     themeId={(sshProfiles.find((p) => p.id === tab.profile?.id) ?? tab.profile)?.options?.themeId}
@@ -1228,6 +1229,7 @@ function App() {
           {tabs.map(
             (tab) =>
               tab.status === 'connected' &&
+              !tab.shellPending &&
               !tab.profile?.sftpOnly &&
               sftpOpenFor[tab.id] && (
                 <SftpPanel

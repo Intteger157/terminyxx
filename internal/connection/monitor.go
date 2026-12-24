@@ -56,9 +56,16 @@ const execTimeout = 8 * time.Second
 
 // Stats reads one snapshot. Rates compare with the previous call.
 func (c *ManagedConnection) Stats() (HostStats, error) {
-	client := c.Client()
+	// OpenSSH clears PAM login messages after the first exec or shell.
+	// Even a stale poll from a previous connection must not run first.
+	c.mu.RLock()
+	client, started := c.client, c.pty != nil
+	c.mu.RUnlock()
 	if client == nil {
 		return HostStats{}, errors.New("not connected")
+	}
+	if !started {
+		return HostStats{}, errors.New("shell not started")
 	}
 	out, err := runExec(client, statsCommand, execTimeout)
 	if err != nil {

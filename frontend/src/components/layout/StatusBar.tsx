@@ -181,8 +181,8 @@ export function StatusBar({ agent, mcp, tab, savedSSHProfile, onTunnelSaved, siz
       {/* The charset this session was opened with (the host's setting at connect time). */}
       {tab && !sftpOnly && <span>{tab.stream ? 'UTF-8' : (tab.profile?.options?.encoding || 'utf-8').toUpperCase()}</span>}
       {tab && !sftpOnly && <span>xterm-256color</span>}
-      {tab && status === 'connected' && tab.profile && !sftpOnly && <HostMonitor tab={tab} />}
-      {tab && status === 'connected' && tab.profile && !sftpOnly && (
+      {tab && status === 'connected' && tab.profile && !sftpOnly && !tab.shellPending && <HostMonitor tab={tab} />}
+      {tab && status === 'connected' && tab.profile && !sftpOnly && !tab.shellPending && (
         <button className="flex items-center h-5 px-1.5 rounded-md transition-colors hover:bg-white/[0.06] hover:text-gray-300 flex-shrink-0" onClick={onOpenContainers} title="Containers: Docker, Podman, Kubernetes">
           <Box size={11} />
         </button>

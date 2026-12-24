@@ -167,6 +167,8 @@ export interface TerminalTab {
   status: TabStatus;
   /** Set once a shell has run in this tab, so the terminal stays mounted. */
   started: boolean;
+  /** Reserve the first SSH session for the login shell, including on reconnect. */
+  shellPending?: boolean;
   profile?: SSHProfile;
   /** The container to enter whenever this SSH pane connects. */
   container?: connection.Container;
