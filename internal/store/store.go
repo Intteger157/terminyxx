@@ -321,6 +321,16 @@ CREATE TABLE inventory_hosts (
     host_id TEXT NOT NULL,
     PRIMARY KEY (inventory_id, external_id)
 );`,
+	// v13: associate local agent permissions with their saved SSH profile.
+	// A reimported ID must never inherit an unclaimed pre-v13 grant.
+	`
+ALTER TABLE settings ADD COLUMN ssh_profile_id TEXT;
+ALTER TABLE ssh_profiles ADD COLUMN legacy_agent_settings INTEGER NOT NULL DEFAULT 0;
+UPDATE ssh_profiles SET legacy_agent_settings=1 WHERE EXISTS (SELECT 1 FROM settings WHERE key GLOB 'agent.*');
+CREATE TRIGGER delete_ssh_agent_settings AFTER DELETE ON ssh_profiles
+BEGIN
+    DELETE FROM settings WHERE ssh_profile_id = OLD.id AND OLD.id <> '';
+END;`,
 }
 
 func (s *Store) migrate() error {
@@ -637,13 +647,17 @@ func (s *Store) deleteSecret(id string) {
 func (s *Store) DeleteSSHProfile(id string) error {
 	s.profileMu.Lock()
 	defer s.profileMu.Unlock()
+	// The trigger removes all agent settings in the same statement. Leave
+	// credentials and metadata intact if that statement fails.
+	if _, err := s.db.Exec(`DELETE FROM ssh_profiles WHERE id = ?`, id); err != nil {
+		return err
+	}
 	s.deleteSecret(id)
 	if s.secrets != nil {
 		_ = s.secrets.Delete(proxySecretKey(id))
 	}
 	s.deleteMeta(KindSSH, id)
-	_, err := s.db.Exec(`DELETE FROM ssh_profiles WHERE id = ?`, id)
-	return err
+	return nil
 }
 
 func (s *Store) GetSSHProfile(id string) (SSHProfile, error) {

@@ -94,33 +94,30 @@ export function SplitView(props: SplitViewProps) {
     // A lone pane can't be split with itself.
     return !(layout && layout.panes.size === 1 && layout.panes.has(d.id));
   };
-  const onDragOver = (e: React.DragEvent) => {
-    if (!dropAllowed(drag)) return;
-    e.preventDefault();
-    e.dataTransfer.dropEffect = 'move';
+  const dropAt = (e: React.DragEvent): typeof hint => {
     const area = areaRef.current!.getBoundingClientRect();
     const fx = (e.clientX - area.left) / area.width;
     const fy = (e.clientY - area.top) / area.height;
-    if (!layout) {
-      setHint({ target: null, side: 'right' });
-      return;
-    }
+    if (!layout) return { target: null, side: 'right' };
     for (const [id, r] of layout.panes) {
       if (fx >= r.x && fx <= r.x + r.w && fy >= r.y && fy <= r.y + r.h) {
-        if (drag?.kind === 'session' && drag.id === id) {
-          setHint(null);
-          return;
-        }
-        const side = sideAt((fx - r.x) / r.w, (fy - r.y) / r.h);
-        if (!hint || hint.target !== id || hint.side !== side) setHint({ target: id, side });
-        return;
+        if (drag?.kind === 'session' && drag.id === id) return null;
+        return { target: id, side: sideAt((fx - r.x) / r.w, (fy - r.y) / r.h) };
       }
     }
+    return null;
+  };
+  const onDragOver = (e: React.DragEvent) => {
+    if (!dropAllowed(drag)) return;
+    e.preventDefault();
+    const next = dropAt(e);
+    e.dataTransfer.dropEffect = !next ? 'none' : drag?.kind === 'host' ? 'copy' : 'move';
+    if (hint?.target !== next?.target || hint?.side !== next?.side) setHint(next);
   };
   const onDrop = (e: React.DragEvent) => {
     e.preventDefault();
     const d = drag;
-    const h = hint;
+    const h = dropAt(e);
     setHint(null);
     setPaneDrag(null);
     if (d && h) props.onDrop(d, h.target, h.side);

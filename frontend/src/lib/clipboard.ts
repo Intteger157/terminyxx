@@ -14,13 +14,19 @@ export function setClipboardNotifier(fn: Notifier | null): void {
   notify = fn;
 }
 
-export async function copyText(text: string, sensitive = false): Promise<void> {
+export async function copyText(text: string, sensitive = false): Promise<boolean> {
   try {
     const seconds = await ClipboardWrite(text, sensitive);
     if (seconds > 0) notify?.(seconds);
+    return true;
   } catch {
     // Backend clipboard failed (or no backend in a plain browser): no auto-clear then.
-    await navigator.clipboard?.writeText(text).catch(() => {});
+    try {
+      await navigator.clipboard.writeText(text);
+      return true;
+    } catch {
+      return false;
+    }
   }
 }
 

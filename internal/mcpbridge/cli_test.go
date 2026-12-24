@@ -33,7 +33,8 @@ func TestMain(m *testing.M) {
 			}
 		}
 		if err != nil || secret != "test-only-value" || strings.Contains(flags, secret) || strings.Contains(flags, "test prompt") ||
-			!strings.Contains(flags, tokenEnv) || !strings.Contains(flags, "http://127.0.0.1:47727/mcp") || !strings.Contains(string(data), "test prompt") {
+			!strings.Contains(flags, tokenEnv) || !strings.Contains(flags, "http://127.0.0.1:47727/mcp") ||
+			!strings.Contains(string(data), "interactive=true") || !strings.Contains(string(data), "test prompt") {
 			os.Exit(1)
 		}
 		fmt.Print("response ", secret)

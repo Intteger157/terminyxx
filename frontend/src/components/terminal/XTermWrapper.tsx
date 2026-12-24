@@ -9,8 +9,8 @@ import type { MenuEntry } from '../ui/ContextMenu';
 import { EventsOn } from '../../../wailsjs/runtime/runtime';
 import { useAppLock } from '../../lib/appLock';
 import { inputTargets } from '../../lib/broadcast';
-import { registerScreen } from '../../lib/mcp';
-import { OpenURL, SSHResizePTY, SSHStartShell, SSHWriteInput, TerminalOutputURL } from '../../../wailsjs/go/main/App';
+import { registerScreen, type AgentOutput } from '../../lib/mcp';
+import { SSHResizePTY, SSHStartShell, SSHWriteInput, TerminalOutputURL } from '../../../wailsjs/go/main/App';
 import { fontStack, getSettings, subscribeSettings, useSettings } from '../../lib/settings';
 import { openTerminalOutput } from '../../lib/terminalOutput';
 import { enableWebgl } from '../../lib/terminalWebgl';
@@ -19,7 +19,7 @@ import { themeById } from '../../lib/themes';
 import { OutputHighlighter, compileRules } from '../../lib/highlight';
 import { copyText, readClipboard } from '../../lib/clipboard';
 import { useDialogs } from '../ui/Dialogs';
-import { confirmOsc52, confirmPaste } from '../security/securityPrompts';
+import { confirmOsc52, confirmPaste, useConfirmOpenLink } from '../security/securityPrompts';
 
 interface XTermWrapperProps {
   connectionId: string;
@@ -44,6 +44,7 @@ export function XTermWrapper({ connectionId, visible, focused, connected, onShel
   const onSizeRef = useRef(onSize);
   onSizeRef.current = onSize;
   const dialogs = useDialogs();
+  const confirmOpen = useConfirmOpenLink();
   const hostRef = useRef(hostLabel);
   hostRef.current = hostLabel;
   const containerRef = useRef<HTMLDivElement>(null);
@@ -64,18 +65,6 @@ export function XTermWrapper({ connectionId, visible, focused, connected, onShel
   useEffect(() => {
     const container = containerRef.current;
     if (!container) return;
-
-    // Links come from the remote side: open only web links, and only after
-    // showing the full target, both for OSC 8 hyperlinks (whose visible
-    // text can differ) and for plain URLs detected in the output.
-    const confirmOpen = (uri: string) => {
-      if (!/^https?:\/\//i.test(uri)) return;
-      void dialogs
-        .confirm({ title: 'Open link?', confirmLabel: 'Open in browser', message: <code className="block text-xs break-all text-accent">{uri}</code> })
-        .then((ok) => {
-          if (ok) void OpenURL(uri).catch(() => {});
-        });
-    };
 
     const term = new Terminal({
       ...terminalOptions(getSettings(), themeRef.current),
@@ -128,6 +117,8 @@ export function XTermWrapper({ connectionId, visible, focused, connected, onShel
     screenRef.current = screen;
     const offOutput = EventsOn(`terminal:output:${connectionId}`, (data: string, generation = 0) =>
       screen.write(data, generation));
+    const offAgent = EventsOn(`agent:output:${connectionId}`, (generation: number, output: AgentOutput) =>
+      screen.showAgentOutput(generation, output));
 
     // Settings changes apply to open terminals right away.
     let applied = getSettings();
@@ -277,6 +268,7 @@ export function XTermWrapper({ connectionId, visible, focused, connected, onShel
       outputRef.current?.close();
       outputRef.current = null;
       offOutput();
+      offAgent();
       offSettings();
       screen.dispose();
       screenRef.current = null;

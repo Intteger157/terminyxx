@@ -757,6 +757,23 @@ func (a *App) DeleteSSHProfile(id string) error {
 	if a.data == nil {
 		return nil
 	}
+	// A profile upgraded from an older version may be deleted before the
+	// user opens its chat. Identify any matching legacy settings first.
+	p, err := a.data.LegacyAgentProfile(id)
+	if err != nil {
+		return err
+	}
+	if p.ID != "" && a.connMgr != nil {
+		ids, err := a.connMgr.LegacyAgentHostIDs(connection.ConnectRequest{
+			ProfileID: p.ID, Host: p.Host, Port: p.Port, Username: p.Username,
+		})
+		if err != nil {
+			return err
+		}
+		if err := a.data.BindLegacyAgentSettings(id, ids); err != nil {
+			return err
+		}
+	}
 	return a.data.DeleteSSHProfile(id)
 }
 

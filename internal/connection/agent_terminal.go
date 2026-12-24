@@ -2,9 +2,14 @@ package connection
 
 import (
 	"bytes"
+	"cmp"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"io"
+	"strconv"
 	"strings"
 	"time"
 	"unicode"
@@ -17,6 +22,45 @@ import (
 type AgentTerminal struct {
 	manager *ConnectionManager
 	conn    *ManagedConnection
+}
+
+// Use the authenticated destination, never a tab ID or a display name.
+// Quick connections have no profile ID and remain separate from saved hosts.
+func agentHostID(req ConnectRequest, fingerprint string) string {
+	if fingerprint == "" {
+		return ""
+	}
+	key, _ := json.Marshal([]string{cmp.Or(req.JumpFor, req.ProfileID), req.Host,
+		strconv.Itoa(cmp.Or(req.Port, 22)), req.Username, fingerprint})
+	sum := sha256.Sum256(key)
+	return hex.EncodeToString(sum[:])
+}
+
+// Read both IDs from the same connection, even if the tab is reconnecting.
+// The panel can open before the PTY has finished starting.
+func (m *ConnectionManager) AgentIdentity(id string) (hostID, profileID string, err error) {
+	c, err := m.get(id)
+	if err != nil {
+		return "", "", err
+	}
+	if c.container || c.agentHostID == "" {
+		return "", "", ErrNotFound
+	}
+	return c.agentHostID, c.agentProfileID, nil
+}
+
+// Legacy settings stored only the destination digest. Match it against
+// known keys without relying on an address being present in clear text.
+func (m *ConnectionManager) LegacyAgentHostIDs(req ConnectRequest) ([]string, error) {
+	keys, err := m.TrustedHosts()
+	if err != nil {
+		return nil, err
+	}
+	ids := make([]string, 0, len(keys))
+	for _, k := range keys {
+		ids = append(ids, agentHostID(req, k.Fingerprint))
+	}
+	return ids, nil
 }
 
 func (m *ConnectionManager) AgentTerminal(id string) (*AgentTerminal, error) {
@@ -36,6 +80,7 @@ func (m *ConnectionManager) AgentTerminal(id string) (*AgentTerminal, error) {
 func (t *AgentTerminal) Done() <-chan struct{} { return t.conn.stop }
 func (t *AgentTerminal) Target() string        { return t.conn.target }
 func (t *AgentTerminal) Generation() uint64    { return t.conn.output.generation }
+func (t *AgentTerminal) HostID() string        { return t.conn.agentHostID }
 
 func (t *AgentTerminal) Check() error {
 	if t.manager.gate.Locked() {
@@ -78,9 +123,55 @@ type CommandResult struct {
 	Truncated bool   `json:"truncated"`
 }
 
-// Run executes in a separate channel on the existing SSH transport. Closing
+// SendToTerminal submits one validated line to the pinned PTY. Never look up
+// the writer by tab ID: a reconnect could have replaced the connection.
+func (t *AgentTerminal) SendToTerminal(ctx context.Context, command string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if err := t.Check(); err != nil {
+		return err
+	}
+	if t.conn.charset != nil {
+		if _, err := t.conn.charset.NewEncoder().String(command); err != nil {
+			return errors.New("command cannot be represented in the host charset")
+		}
+	}
+	return t.conn.WriteInput(command + "\r")
+}
+
+// Mirrored output is local display data. Never send it to the SSH input
+// stream or include the raw command in the event.
+type agentOutput struct {
+	Command string         `json:"command,omitempty"`
+	Result  *CommandResult `json:"result,omitempty"`
+	Error   string         `json:"error,omitempty"`
+}
+
+func (t *AgentTerminal) display(output agentOutput) {
+	if t.Check() == nil {
+		t.conn.emitter.Emit("agent:output:"+t.conn.ID, t.Generation(), output)
+	}
+}
+
+func (t *AgentTerminal) Run(ctx context.Context, command string, show bool) (CommandResult, error) {
+	if show {
+		t.display(agentOutput{Command: t.MaskAgentText(command)})
+	}
+	result, err := t.run(ctx, command)
+	if show {
+		if err != nil {
+			t.display(agentOutput{Error: t.MaskAgentText(err.Error())})
+		} else {
+			t.display(agentOutput{Result: &result})
+		}
+	}
+	return result, err
+}
+
+// run executes in a separate channel on the existing SSH transport. Closing
 // the channel on cancellation must never close the user's interactive shell.
-func (t *AgentTerminal) Run(ctx context.Context, command string) (CommandResult, error) {
+func (t *AgentTerminal) run(ctx context.Context, command string) (CommandResult, error) {
 	var zero CommandResult
 	if err := t.Check(); err != nil {
 		return zero, err

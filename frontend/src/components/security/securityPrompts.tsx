@@ -1,9 +1,25 @@
 import { AlertTriangle, ShieldAlert } from 'lucide-react';
-import type { useDialogs } from '../ui/Dialogs';
+import { useCallback } from 'react';
+import { OpenURL } from '../../../wailsjs/go/main/App';
+import { useDialogs } from '../ui/Dialogs';
 import { checkPaste, needsConfirm, visibleParts } from '../../lib/pasteGuard';
 import { getSettings } from '../../lib/settings';
 
 type Dialogs = ReturnType<typeof useDialogs>;
+
+/** The visible text of a terminal or agent link can differ from its target. */
+export function useConfirmOpenLink() {
+  const dialogs = useDialogs();
+  return useCallback(async (uri: string) => {
+    if (!/^https?:\/\//i.test(uri)) return;
+    const ok = await dialogs.confirm({
+      title: 'Open link?',
+      confirmLabel: 'Open in browser',
+      message: <code className="block text-xs break-all text-accent">{uri}</code>,
+    });
+    if (ok) await OpenURL(uri).catch(() => dialogs.toast('Could not open link.', 'error'));
+  }, [dialogs]);
+}
 
 /** Shows text with invisible and control characters made visible. */
 export function Payload({ text, max = 4000 }: { text: string; max?: number }) {

@@ -1,7 +1,7 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
 import { Cable, Circle, Columns2, Copy, EyeOff, LayoutGrid, ScrollText, FolderPlus, FolderTree, Loader2, Lock, Monitor, Network, PanelLeft, Plus, RotateCw, Rows2, Server, Settings, ShieldCheck, SquareArrowOutUpRight, SquareTerminal, Unplug, Upload, X } from 'lucide-react';
-import { Sidebar, MAX_WIDTH, MIN_WIDTH } from './components/sidebar/Sidebar';
+import { Sidebar, MAX_WIDTH, MIN_WIDTH, RAIL_WIDTH } from './components/sidebar/Sidebar';
 import { ImportDialog } from './components/sidebar/ImportDialog';
 import { useHostLibrary } from './components/sidebar/useHostLibrary';
 import { folderPath, recentHosts, streamDetail } from './components/sidebar/tree';
@@ -40,6 +40,7 @@ import { RdpPane } from './components/rdp/RdpPane';
 import { openRdpSession } from './lib/rdpConnect';
 import { SettingsDialog } from './components/settings/SettingsDialog';
 import { AgentPanel } from './components/agent/AgentPanel';
+import { AgentDock } from './components/agent/AgentDock';
 import { MCPApproval } from './components/agent/MCPAccess';
 import { eligible } from './lib/mcp';
 import { GetMCPStatus } from '../wailsjs/go/main/App';
@@ -219,14 +220,26 @@ function App() {
   );
   const activeTab = tabs.find((t) => t.id === activeTabId) ?? null;
   const agentTab = !lock.locked && activeTab && eligible(activeTab) ? activeTab : null;
-  const [agentID, setAgentID] = useState<string | null>(null);
+  const agentTabID = agentTab?.id;
+  const [agentIDs, setAgentIDs] = useState<string[]>([]);
+  const toggleAgent = (id: string) => setAgentIDs((ids) => ids.includes(id) ? ids.filter((x) => x !== id) : [...ids, id]);
+  useEffect(() => {
+    // Keep chats alive across focus changes, but never across SSH sessions.
+    setAgentIDs((ids) => {
+      if (!ids.length) return ids;
+      if (lock.locked) return [];
+      const live = new Set(tabs.filter(eligible).map((t) => t.id));
+      return ids.every((id) => live.has(id)) ? ids : ids.filter((id) => live.has(id));
+    });
+  }, [tabs, lock.locked]);
+  useLayoutEffect(() => {
+    // Follow focus before paint so the terminal doesn't briefly expand to full width.
+    if (agentTabID) setAgentIDs((ids) => ids.length && !ids.includes(agentTabID) ? [...ids, agentTabID] : ids);
+  }, [agentTabID]);
   const [mcp, setMCP] = useState<main.MCPStatus | null>(null);
   const refreshMCP = useCallback(async () => {
     try { setMCP(await GetMCPStatus()); } catch { setMCP(null); }
   }, []);
-  useEffect(() => {
-    if (agentID !== agentTab?.id) setAgentID(null);
-  }, [agentID, agentTab?.id]);
   useEffect(() => {
     if (lock.locked) { setMCP(null); return; }
     void refreshMCP();
@@ -1241,11 +1254,16 @@ function App() {
               )
           )}
         </main>
-        {agentTab && agentID === agentTab.id && <AgentPanel key={agentID} tab={agentTab} onClose={() => setAgentID(null)} />}
+        <AgentDock visible={!!agentTabID && agentIDs.includes(agentTabID)} sidebarWidth={sidebar.rail ? RAIL_WIDTH : sidebar.width}>
+          {!lock.locked && tabs.map((tab) => eligible(tab) && agentIDs.includes(tab.id) && (
+            <AgentPanel key={tab.id} tab={tab} visible={tab.id === agentTabID} onClose={() => toggleAgent(tab.id)}
+              profileDeleted={library.loaded && !!tab.profile?.id && !sshProfiles.some((p) => p.id === tab.profile?.id)} />
+          ))}
+        </AgentDock>
       </div>
 
       <StatusBar
-        agent={agentTab && { open: agentID === agentTab.id, toggle: () => setAgentID(agentID ? null : agentTab.id) }}
+        agent={agentTab && { open: agentIDs.includes(agentTab.id), toggle: () => toggleAgent(agentTab.id) }}
         mcp={mcp?.url ? { target: mcp.target, open: () => setSettingsOpen('mcp') } : null}
         tab={activeTab}
         savedSSHProfile={sshProfiles.find((p) => p.id === activeTab?.profile?.id)}
@@ -1399,7 +1417,7 @@ function App() {
           onImport={library.importHosts}
         />
       )}
-      {!lock.locked && <MCPApproval />}
+      {!lock.locked && <MCPApproval activeTabId={activeTabId} />}
     </div>
     {lock.locked && <LockScreen sessions={tabs.filter((t) => t.status === 'connected').length} />}
     </>

@@ -76,8 +76,10 @@ type ManagedConnection struct {
 	charset encoding.Encoding
 	startup string
 
-	container bool
-	target    string
+	container      bool
+	target         string
+	agentHostID    string
+	agentProfileID string
 }
 
 // dialSSH connects to req, going through req.Jump (ProxyJump) first. It
@@ -199,13 +201,14 @@ func dialHop(req ConnectRequest, via *ssh.Client, hostKeys *HostKeyStore, policy
 	}
 	check(stage, "")
 
-	var keyVerified atomic.Bool
+	var verifiedKey atomic.Pointer[string]
 	verify := config.HostKeyCallback
 	config.HostKeyCallback = func(host string, remote net.Addr, key ssh.PublicKey) error {
 		if err := verify(host, remote, key); err != nil {
 			return err
 		}
-		keyVerified.Store(true)
+		fingerprint := ssh.FingerprintSHA256(key)
+		verifiedKey.CompareAndSwap(nil, &fingerprint)
 		return nil
 	}
 	// ssh.Dial only bounds the TCP dial. Bound the SSH handshake as well.
@@ -229,7 +232,7 @@ func dialHop(req ConnectRequest, via *ssh.Client, hostKeys *HostKeyStore, policy
 			check("SSH negotiation", "No compatible algorithms under the current SSH policy")
 			return nil, fmt.Errorf("%s|%w", LegacyAlgorithmsPrefix, err)
 		}
-		if keyVerified.Load() {
+		if verifiedKey.Load() != nil {
 			check("Host key", "")
 			failure := "Could not complete SSH login"
 			if strings.Contains(err.Error(), "unable to authenticate") {
@@ -244,6 +247,9 @@ func dialHop(req ConnectRequest, via *ssh.Client, hostKeys *HostKeyStore, policy
 			check("SSH negotiation", "Could not complete the SSH handshake")
 		}
 		return nil, err
+	}
+	if key := verifiedKey.Load(); !jump && key != nil {
+		report.hostFingerprint = *key
 	}
 	check("Host key", "")
 	check("Authentication", "")
@@ -288,8 +294,10 @@ func newManagedConnection(req ConnectRequest, m *ConnectionManager, report *SSHD
 		return nil, err
 	}
 	c := &ManagedConnection{
-		container: req.Container != nil,
-		target:    req.Username + "@" + net.JoinHostPort(req.Host, strconv.Itoa(cmp.Or(req.Port, 22))),
+		container:      req.Container != nil,
+		agentHostID:    agentHostID(req, report.hostFingerprint),
+		agentProfileID: cmp.Or(req.JumpFor, req.ProfileID),
+		target:         req.Username + "@" + net.JoinHostPort(req.Host, strconv.Itoa(cmp.Or(req.Port, 22))),
 
 		ID:      req.ID,
 		client:  client,

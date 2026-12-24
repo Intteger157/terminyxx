@@ -606,6 +606,42 @@ export namespace inventory {
 
 export namespace main {
 	
+	export class AgentPreferences {
+	    hostId: string;
+	    provider: string;
+	    codex: mcpbridge.Permissions;
+	    claude: mcpbridge.Permissions;
+	
+	    static createFrom(source: any = {}) {
+	        return new AgentPreferences(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.hostId = source["hostId"];
+	        this.provider = source["provider"];
+	        this.codex = this.convertValues(source["codex"], mcpbridge.Permissions);
+	        this.claude = this.convertValues(source["claude"], mcpbridge.Permissions);
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
 	export class MCPStatus {
 	    configured: boolean;
 	    url: string;
@@ -743,7 +779,8 @@ export namespace mcpbridge {
 	
 	export class Permissions {
 	    read: string;
-	    commands: boolean;
+	    commands: string;
+	    showCommands: boolean;
 	
 	    static createFrom(source: any = {}) {
 	        return new Permissions(source);
@@ -753,6 +790,7 @@ export namespace mcpbridge {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.read = source["read"];
 	        this.commands = source["commands"];
+	        this.showCommands = source["showCommands"];
 	    }
 	}
 

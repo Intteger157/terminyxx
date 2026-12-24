@@ -109,6 +109,38 @@
   .label {
     @apply block text-2xs font-medium uppercase tracking-[0.06em] text-gray-500 mb-1.5;
   }
+
+  .agent-markdown {
+    overflow-wrap: anywhere;
+  }
+  .agent-markdown :where(p, ul, ol, blockquote, div, hr, h1, h2, h3, h4, h5, h6):not(:first-child) {
+    @apply mt-2.5;
+  }
+  .agent-markdown :is(h1, h2, h3, h4, h5, h6, strong) {
+    @apply font-semibold text-gray-100;
+  }
+  .agent-markdown h1 { @apply text-base; }
+  .agent-markdown h2 { @apply text-sm; }
+  .agent-markdown p { @apply whitespace-pre-line; }
+  .agent-markdown ul { @apply list-disc; }
+  .agent-markdown ol { @apply list-decimal; }
+  .agent-markdown :is(ul, ol) { @apply pl-5 space-y-1 marker:text-gray-400; }
+  .agent-markdown .task-list-item { @apply list-none -ml-5; }
+  .agent-markdown blockquote { @apply border-l-2 border-accent/60 pl-3 text-gray-400; }
+  .agent-markdown hr { @apply border-border; }
+  .agent-markdown :not(pre) > code {
+    @apply rounded bg-surface-overlay px-1 py-0.5 text-[0.93em] text-gray-100;
+  }
+  .agent-markdown pre {
+    @apply overflow-x-auto p-2.5 text-xs leading-relaxed;
+  }
+  .agent-markdown th { @apply bg-surface-overlay font-semibold text-gray-100; }
+  .agent-markdown :is(th, td) {
+    @apply px-2.5 py-1.5 align-top;
+    overflow-wrap: break-word;
+  }
+  .agent-markdown td { @apply border-t border-border; }
+  .agent-markdown :is(th, td) + :is(th, td) { @apply border-l border-border; }
 }
 
 /* Wails frameless window: drag regions. */

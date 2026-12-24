@@ -3,9 +3,9 @@
 import {mcpbridge} from '../models';
 import {updater} from '../models';
 import {sshkeys} from '../models';
+import {main} from '../models';
 import {security} from '../models';
 import {store} from '../models';
-import {main} from '../models';
 import {capture} from '../models';
 import {connection} from '../models';
 import {importers} from '../models';
@@ -15,7 +15,7 @@ import {recording} from '../models';
 import {rdpgw} from '../models';
 import {pasteboard} from '../models';
 
-export function AgentChat(arg1:string,arg2:string,arg3:string,arg4:string,arg5:mcpbridge.Permissions):Promise<string>;
+export function AgentChat(arg1:string,arg2:string,arg3:string,arg4:string,arg5:mcpbridge.Permissions,arg6:string):Promise<string>;
 
 export function AgentProviders():Promise<Array<string>>;
 
@@ -50,6 +50,8 @@ export function ExportSync(arg1:string,arg2:boolean):Promise<string>;
 export function GenerateMCPToken():Promise<number>;
 
 export function GenerateSSHKey(arg1:string,arg2:string,arg3:string):Promise<sshkeys.Key>;
+
+export function GetAgentPreferences(arg1:string):Promise<main.AgentPreferences>;
 
 export function GetBiometrics():Promise<security.BiometricInfo>;
 
@@ -210,6 +212,8 @@ export function SSHResizePTY(arg1:string,arg2:number,arg3:number):Promise<void>;
 export function SSHStartShell(arg1:string,arg2:number,arg3:number):Promise<void>;
 
 export function SSHWriteInput(arg1:string,arg2:string):Promise<void>;
+
+export function SaveAgentPreferences(arg1:string,arg2:main.AgentPreferences):Promise<void>;
 
 export function SaveFolder(arg1:store.Folder):Promise<void>;
 

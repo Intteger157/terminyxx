@@ -11,6 +11,8 @@ import (
 
 type SSHDiagnostic struct {
 	Checks []SSHCheck `json:"checks"`
+	// Verified key of the final server, for local per-host preferences.
+	hostFingerprint string
 }
 
 type SSHCheck struct {

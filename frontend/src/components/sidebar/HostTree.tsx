@@ -115,7 +115,8 @@ export function HostTree({
   const startDrag = (e: DragEvent, item: DragItem) => {
     dragging = item;
     setDraggingKey(`${item.kind}:${item.id}`);
-    e.dataTransfer.effectAllowed = 'move';
+    // Opening a saved host in a pane copies it. Reordering the tree moves it.
+    e.dataTransfer.effectAllowed = item.kind === 'ssh' ? 'copyMove' : 'move';
     e.dataTransfer.setData('text/plain', item.id);
   };
   const endDrag = () => {
@@ -193,6 +194,7 @@ export function HostTree({
   const overRoot = (e: DragEvent) => {
     if (!dragging) return;
     e.preventDefault();
+    e.dataTransfer.dropEffect = 'move';
     if (drop?.key !== 'root') setDrop({ key: 'root', pos: 'into' });
   };
   const dropRoot = (e: DragEvent) => {

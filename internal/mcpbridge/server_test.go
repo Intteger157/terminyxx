@@ -18,6 +18,8 @@ import (
 type testTerminal struct {
 	closed chan struct{}
 	calls  atomic.Int32
+	typed  atomic.Int32
+	shown  atomic.Int32
 }
 
 func (s *testTerminal) Done() <-chan struct{} { return s.closed }
@@ -30,8 +32,18 @@ func (s *testTerminal) Check() error {
 	}
 }
 func (s *testTerminal) MaskAgentText(text string) string { return "filtered:" + text }
-func (s *testTerminal) Run(_ context.Context, cmd string) (connection.CommandResult, error) {
+func (s *testTerminal) SendToTerminal(_ context.Context, cmd string) error {
+	if cmd != "htop" {
+		return errors.New("unexpected terminal input")
+	}
+	s.typed.Add(1)
+	return nil
+}
+func (s *testTerminal) Run(_ context.Context, cmd string, show bool) (connection.CommandResult, error) {
 	s.calls.Add(1)
+	if show {
+		s.shown.Add(1)
+	}
 	return connection.CommandResult{Stdout: cmd}, nil
 }
 
@@ -61,8 +73,8 @@ func client(t *testing.T, term *testTerminal, p Permissions, callback Request) (
 
 func TestReadOnly(t *testing.T) {
 	term := &testTerminal{closed: make(chan struct{})}
-	e, s := client(t, term, Permissions{Read: "allow"}, func(_ context.Context, n int, cmd string, auto bool) (string, error) {
-		if n != 50 || cmd != "" || !auto {
+	e, s := client(t, term, Permissions{Read: "allow"}, func(_ context.Context, n int, cmd string, auto, interactive bool) (string, error) {
+		if n != 50 || cmd != "" || !auto || interactive {
 			t.Error("wrong snapshot request")
 		}
 		return "sample", nil
@@ -112,9 +124,9 @@ func TestReadOnly(t *testing.T) {
 func TestApproval(t *testing.T) {
 	term := &testTerminal{closed: make(chan struct{})}
 	var approvals atomic.Int32
-	_, s := client(t, term, Permissions{Read: "off", Commands: true}, func(_ context.Context, n int, cmd string, auto bool) (string, error) {
+	_, s := client(t, term, Permissions{Read: "off", Commands: "ask"}, func(_ context.Context, n int, cmd string, auto, interactive bool) (string, error) {
 		approvals.Add(1)
-		if n != 0 || auto || cmd != "pwd" {
+		if n != 0 || auto || interactive || cmd != "pwd" {
 			return "", errors.New("denied")
 		}
 		return "", nil
@@ -125,8 +137,79 @@ func TestApproval(t *testing.T) {
 			t.Fatalf("%v %v", result, err)
 		}
 	}
-	if term.calls.Load() != 1 || approvals.Load() != 2 {
+	if term.calls.Load() != 1 || approvals.Load() != 2 || term.shown.Load() != 0 {
 		t.Fatal("invalid command prompted or denial ignored")
+	}
+}
+
+func TestAllowAllCommands(t *testing.T) {
+	term := &testTerminal{closed: make(chan struct{})}
+	_, s := client(t, term, Permissions{Read: "ask", Commands: "allow", ShowCommands: true}, func(_ context.Context, n int, cmd string, auto, interactive bool) (string, error) {
+		if cmd != "" || n == 0 || auto {
+			t.Error("unexpected command prompt or automatic read")
+		}
+		return "", errors.New("denied")
+	})
+	for _, cmd := range []string{"pwd", "whoami", "pwd\nwhoami"} {
+		r, err := s.CallTool(t.Context(), &mcp.CallToolParams{Name: "run_command", Arguments: map[string]string{"command": cmd}})
+		if err != nil || r.IsError != strings.Contains(cmd, "\n") {
+			t.Fatalf("command result: %v %v", r, err)
+		}
+	}
+	if term.calls.Load() != 2 || term.shown.Load() != 2 {
+		t.Fatal("expected only the two valid commands to run")
+	}
+	r, err := s.CallTool(t.Context(), &mcp.CallToolParams{Name: "read_terminal", Arguments: map[string]any{}})
+	if err != nil || !r.IsError {
+		t.Fatal("command permission must not grant terminal reads")
+	}
+}
+
+func TestInvalidCommandPermission(t *testing.T) {
+	for _, p := range []Permissions{{Read: "ask", Commands: "unknown"}, {Read: "off", Commands: "off"}, {Read: "off"}} {
+		e, err := Open(t.Context(), 0, sha256.Sum256([]byte(rand.Text())), p, &testTerminal{}, nil)
+		if err == nil {
+			e.Close()
+			t.Fatalf("unexpected grant: %+v", p)
+		}
+	}
+}
+
+func TestInteractiveCommand(t *testing.T) {
+	for _, mode := range []string{"off", "ask", "allow"} {
+		t.Run(mode, func(t *testing.T) {
+			term := &testTerminal{closed: make(chan struct{})}
+			var requests atomic.Int32
+			_, s := client(t, term, Permissions{Read: "ask", Commands: mode}, func(_ context.Context, n int, cmd string, auto, interactive bool) (string, error) {
+				if n != 0 || !interactive || cmd != "htop" || auto != (mode == "allow") {
+					t.Error("wrong interactive review")
+				}
+				if requests.Add(1) == 1 {
+					return "", errors.New("denied")
+				}
+				return "", nil
+			})
+			for i, cmd := range []string{"htop\r", "htop", "htop"} {
+				r, err := s.CallTool(t.Context(), &mcp.CallToolParams{Name: "run_command", Arguments: map[string]any{"command": cmd, "interactive": true}})
+				if i < 2 || mode == "off" {
+					if err == nil && !r.IsError {
+						t.Fatal("invalid or denied command ran")
+					}
+					continue
+				}
+				if err != nil || r.IsError {
+					t.Fatalf("interactive command failed: %v %v", r, err)
+				}
+				result := r.Content[0].(*mcp.TextContent).Text
+				if !strings.Contains(result, `"sentToTerminal":true`) || strings.Contains(result, "exitCode") {
+					t.Fatalf("expected dispatch without exit status, got %s", result)
+				}
+			}
+			if term.calls.Load() != 0 || mode == "off" && (term.typed.Load() != 0 || requests.Load() != 0) ||
+				mode != "off" && (term.typed.Load() != 1 || requests.Load() != 2) {
+				t.Fatal("incorrect command routing")
+			}
+		})
 	}
 }
 
@@ -134,7 +217,7 @@ func TestRevocation(t *testing.T) {
 	term := &testTerminal{closed: make(chan struct{})}
 	pending := make(chan struct{})
 	canceled := make(chan struct{})
-	e, s := client(t, term, Permissions{Read: "off", Commands: true}, func(ctx context.Context, _ int, _ string, _ bool) (string, error) {
+	e, s := client(t, term, Permissions{Read: "off", Commands: "ask"}, func(ctx context.Context, _ int, _ string, _, _ bool) (string, error) {
 		close(pending)
 		<-ctx.Done()
 		close(canceled)

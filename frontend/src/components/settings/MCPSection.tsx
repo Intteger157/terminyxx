@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { Copy, KeyRound, Plug, Unplug } from 'lucide-react';
 import { GenerateMCPToken, StartMCP, StopMCP } from '../../../wailsjs/go/main/App';
 import type { main } from '../../../wailsjs/go/models';
-import { clientConfig, defaultAccess } from '../../lib/mcp';
+import { clientConfig, defaultAccess, hasTools } from '../../lib/mcp';
 import { copyText } from '../../lib/clipboard';
 import { errorText, useDialogs } from '../ui/Dialogs';
 import { MCPAccess } from '../agent/MCPAccess';
@@ -41,7 +41,9 @@ export function MCPSection({ tab, status, refresh }: MCPProps) {
           <div className="space-y-2 text-xs">
             <p className="text-emerald-300 break-all">Sharing {status.target}</p>
             <p className="text-gray-400 font-mono">{status.url}</p>
-            <p className="text-gray-400">Read terminal · {status.permissions.read} &nbsp; / &nbsp; Run commands · {status.permissions.commands ? 'ask' : 'off'}</p>
+            <p className="text-gray-400">Read terminal · {status.permissions.read} &nbsp; / &nbsp; Run commands · {status.permissions.commands === 'allow'
+              ? <span className="text-amber-300">Allow all</span> : status.permissions.commands}</p>
+            {status.permissions.showCommands && status.permissions.commands !== 'off' && <p className="text-gray-400">Commands and output appear in the terminal.</p>}
             <p className="text-gray-500">Stop sharing to change permissions. Locking Terminyxx or disconnecting stops the server.</p>
           </div>
         ) : (
@@ -53,8 +55,11 @@ export function MCPSection({ tab, status, refresh }: MCPProps) {
             </div>
             <MCPAccess value={access} onChange={setAccess} />
             <div className="flex gap-2 pt-1">
-              <button className="btn-primary" disabled={busy || !tab || !status?.configured || !validPort || (access.read === 'off' && !access.commands)}
-                onClick={() => tab && void run(() => StartMCP(tab.id, Number(port), access))}><Plug size={13} /> Start sharing</button>
+              <button className="btn-primary" disabled={busy || !tab || !status?.configured || !validPort || !hasTools(access)}
+                onClick={() => tab && void run(async () => {
+                  await StartMCP(tab.id, Number(port), access);
+                  if (access.commands === 'allow') setAccess({ ...access, commands: 'off' });
+                })}><Plug size={13} /> Start sharing</button>
               <button className="btn-secondary" disabled={busy || !status} onClick={() => void run(generate)}><KeyRound size={13} />{status?.configured ? 'Replace and copy token' : 'Generate and copy token'}</button>
             </div>
           </div>

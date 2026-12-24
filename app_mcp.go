@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"sync"
 	"time"
@@ -27,11 +28,15 @@ type mcpState struct {
 	mu       sync.Mutex
 	external *mcpbridge.Endpoint
 	status   MCPStatus
-	chat     *mcpbridge.Endpoint
-	chatID   string
-	pending  string
-	answer   chan mcpAnswer
+	chats    map[string]agentTurn // keyed by turn ID
+	pending  map[string]chan mcpAnswer
 }
+
+type agentTurn struct {
+	tabID    string
+	endpoint *mcpbridge.Endpoint
+}
+
 type mcpAnswer struct {
 	allowed bool
 	text    string
@@ -43,8 +48,8 @@ func (a *App) stopMCPAccess() {
 	if a.mcp.external != nil {
 		a.mcp.external.Close()
 	}
-	if a.mcp.chat != nil {
-		a.mcp.chat.Close()
+	for _, chat := range a.mcp.chats {
+		chat.endpoint.Close()
 	}
 }
 
@@ -184,7 +189,74 @@ func (a *App) AgentProviders() ([]string, error) {
 	return mcpbridge.Providers(), nil
 }
 
-func (a *App) AgentChat(tabID, turnID, provider, prompt string, p mcpbridge.Permissions) (string, error) {
+// AgentPreferences is local to this installation. A provider switch must
+// never give the new provider another provider's unattended access.
+type AgentPreferences struct {
+	HostID   string                `json:"hostId"`
+	Provider string                `json:"provider"`
+	Codex    mcpbridge.Permissions `json:"codex"`
+	Claude   mcpbridge.Permissions `json:"claude"`
+}
+
+func (p AgentPreferences) validFor(hostID string) bool {
+	return hostID != "" && p.HostID == hostID && (p.Provider == "codex" || p.Provider == "claude") &&
+		p.Codex.Valid() && p.Claude.Valid()
+}
+
+func (a *App) GetAgentPreferences(tabID string) (AgentPreferences, error) {
+	if err := a.guard(); err != nil {
+		return AgentPreferences{}, err
+	}
+	hostID, profileID, err := a.connMgr.AgentIdentity(tabID)
+	if err != nil {
+		return AgentPreferences{}, err
+	}
+	return a.agentPreferences(hostID, profileID)
+}
+
+func (a *App) agentPreferences(hostID, profileID string) (AgentPreferences, error) {
+	defaults := mcpbridge.Permissions{Read: "ask", Commands: "off"}
+	fallback := AgentPreferences{HostID: hostID, Codex: defaults, Claude: defaults}
+	if a.data == nil {
+		return fallback, nil
+	}
+	raw, err := a.data.GetAgentSetting(profileID, hostID)
+	if err != nil || raw == "" {
+		return fallback, err
+	}
+	var p AgentPreferences
+	if json.Unmarshal([]byte(raw), &p) != nil || !p.validFor(hostID) {
+		return fallback, nil
+	}
+	return p, nil
+}
+
+func (a *App) SaveAgentPreferences(tabID string, p AgentPreferences) error {
+	if err := a.guard(); err != nil {
+		return err
+	}
+	hostID, profileID, err := a.connMgr.AgentIdentity(tabID)
+	if err != nil {
+		return err
+	}
+	return a.saveAgentPreferences(hostID, profileID, p)
+}
+
+func (a *App) saveAgentPreferences(hostID, profileID string, p AgentPreferences) error {
+	if !p.validFor(hostID) {
+		return errors.New("invalid agent preferences or SSH host changed")
+	}
+	if a.data == nil {
+		return errors.New("cannot save agent preferences: storage unavailable")
+	}
+	raw, err := json.Marshal(p)
+	if err != nil {
+		return err
+	}
+	return a.data.SetAgentSetting(profileID, hostID, string(raw))
+}
+
+func (a *App) AgentChat(tabID, turnID, provider, prompt string, p mcpbridge.Permissions, hostID string) (string, error) {
 	if err := a.guard(); err != nil {
 		return "", err
 	}
@@ -195,29 +267,20 @@ func (a *App) AgentChat(tabID, turnID, provider, prompt string, p mcpbridge.Perm
 	if err != nil {
 		return "", err
 	}
+	if hostID == "" || t.HostID() != hostID {
+		return "", errors.New("SSH host changed. Reopen the agent panel")
+	}
 	ctx, cancel := context.WithTimeout(a.ctx, 5*time.Minute)
 	defer cancel()
 	token := rand.Text() + rand.Text()
-	a.mcp.mu.Lock()
-	if err := a.guard(); err != nil {
-		a.mcp.mu.Unlock()
-		return "", err
-	}
-	if a.mcp.chat != nil {
-		a.mcp.mu.Unlock()
-		return "", errors.New("another chat is running")
-	}
-	e, err := mcpbridge.Open(ctx, 0, sha256.Sum256([]byte(token)), p, t, a.mcpRequest(tabID, t.Generation(), t.Target(), provider))
+	e, err := a.openAgentChat(ctx, tabID, turnID, sha256.Sum256([]byte(token)), p, t, a.mcpRequest(tabID, t.Generation(), t.Target(), provider))
 	if err != nil {
-		a.mcp.mu.Unlock()
 		return "", err
 	}
-	a.mcp.chat, a.mcp.chatID = e, turnID
-	a.mcp.mu.Unlock()
 	defer func() {
 		e.Close()
 		a.mcp.mu.Lock()
-		a.mcp.chat, a.mcp.chatID = nil, ""
+		delete(a.mcp.chats, turnID)
 		a.mcp.mu.Unlock()
 	}()
 	reply, err := mcpbridge.Chat(e.Context, provider, e.URL, token, prompt)
@@ -233,45 +296,75 @@ func (a *App) AgentChat(tabID, turnID, provider, prompt string, p mcpbridge.Perm
 	return t.MaskAgentText(reply), nil
 }
 
+// Each SSH pane can run one turn. Its private endpoint stays pinned to the
+// original terminal even when the user focuses another pane.
+func (a *App) openAgentChat(ctx context.Context, tabID, turnID string, digest [32]byte, p mcpbridge.Permissions, t mcpbridge.Terminal, request mcpbridge.Request) (*mcpbridge.Endpoint, error) {
+	a.mcp.mu.Lock()
+	defer a.mcp.mu.Unlock()
+	if err := a.guard(); err != nil {
+		return nil, err
+	}
+	for id, chat := range a.mcp.chats {
+		if id == turnID || chat.tabID == tabID {
+			return nil, errors.New("another chat is running in this terminal")
+		}
+	}
+	e, err := mcpbridge.Open(ctx, 0, digest, p, t, request)
+	if err != nil {
+		return nil, err
+	}
+	if a.mcp.chats == nil {
+		a.mcp.chats = make(map[string]agentTurn)
+	}
+	a.mcp.chats[turnID] = agentTurn{tabID, e}
+	return e, nil
+}
+
 func (a *App) StopAgentChat(turnID string) error {
 	if err := a.guard(); err != nil {
 		return err
 	}
 	a.mcp.mu.Lock()
 	defer a.mcp.mu.Unlock()
-	if a.mcp.chat != nil && a.mcp.chatID == turnID {
-		a.mcp.chat.Close()
+	if chat, ok := a.mcp.chats[turnID]; ok {
+		chat.endpoint.Close()
 	}
 	return nil
 }
 
 func (a *App) mcpRequest(tabID string, generation uint64, target, source string) mcpbridge.Request {
-	return func(ctx context.Context, lines int, command string, auto bool) (string, error) {
+	return a.terminalRequest(tabID, generation, target, source, (&WailsEmitter{ctx: a.ctx}).Emit)
+}
+
+func (a *App) terminalRequest(tabID string, generation uint64, target, source string, emit func(string, ...any)) mcpbridge.Request {
+	return func(ctx context.Context, lines int, command string, auto, interactive bool) (string, error) {
 		id := rand.Text()
 		reply := make(chan mcpAnswer, 1)
 		a.mcp.mu.Lock()
-		if a.mcp.pending != "" {
-			a.mcp.mu.Unlock()
-			return "", errors.New("another request is pending")
+		if a.mcp.pending == nil {
+			a.mcp.pending = make(map[string]chan mcpAnswer)
 		}
-		a.mcp.pending, a.mcp.answer = id, reply
+		a.mcp.pending[id] = reply
 		a.mcp.mu.Unlock()
 		defer func() {
 			a.mcp.mu.Lock()
-			a.mcp.pending, a.mcp.answer = "", nil
+			delete(a.mcp.pending, id)
 			a.mcp.mu.Unlock()
-			runtime.EventsEmit(a.ctx, "mcp:dismiss", id)
+			emit("mcp:dismiss", id)
 		}()
 		if err := a.guard(); err != nil {
 			return "", err
 		}
-		runtime.EventsEmit(a.ctx, "mcp:request", map[string]any{
+		emit("mcp:request", map[string]any{
 			"id": id, "tabId": tabID, "generation": generation, "target": target,
-			"source": source, "lines": lines, "command": command, "auto": auto,
+			"source": source, "lines": lines, "command": command, "auto": auto, "interactive": interactive,
 		})
 		select {
 		case answer := <-reply:
 			if !answer.allowed {
+				if interactive {
+					return "", errors.New("terminal input declined or terminal unavailable. Do not retry in another shell")
+				}
 				return "", errors.New("access denied by user")
 			}
 			return answer.text, a.guard()
@@ -289,10 +382,11 @@ func (a *App) AnswerMCP(id string, allow bool, text string) error {
 	}
 	a.mcp.mu.Lock()
 	defer a.mcp.mu.Unlock()
-	if id == "" || id != a.mcp.pending || a.mcp.answer == nil {
+	reply := a.mcp.pending[id]
+	if reply == nil {
 		return errors.New("request expired")
 	}
-	a.mcp.answer <- mcpAnswer{allow, text}
-	a.mcp.answer = nil
+	reply <- mcpAnswer{allow, text}
+	delete(a.mcp.pending, id)
 	return nil
 }

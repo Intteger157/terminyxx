@@ -1,9 +1,17 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import xterm from '@xterm/xterm';
-import { chatPrompt, clientConfig, eligible, registerScreen, snapshot } from '../src/lib/mcp.ts';
+import { chatPrompt, clientConfig, defaultAccess, eligible, hasTools, interactiveScreen, registerScreen, snapshot } from '../src/lib/mcp.ts';
 
 const plain = { reset() {}, process: text => text };
+
+test('commands default to off and can be enabled independently of terminal reads', () => {
+  assert.deepEqual(defaultAccess, { read: 'ask', commands: 'off', showCommands: false });
+  assert.equal(hasTools({ read: 'off', commands: 'off', showCommands: true }), false);
+  assert.ok(hasTools(defaultAccess));
+  assert.equal(hasTools({ read: 'off', commands: 'off' }), false);
+  for (const commands of ['ask', 'allow']) assert.ok(hasTools({ read: 'off', commands }));
+});
 
 test('a snapshot only includes the requested terminal and joins wrapped rows', () => {
   const active = {
@@ -29,14 +37,18 @@ test('a new SSH grant reads only its own xterm output while visible history surv
   assert.match(snapshot('tab', 1, 200), /old session/);
   assert.equal(snapshot('tab', 2, 200), null);
   await write('new session', 2);
+  assert.equal(interactiveScreen('tab', 1), null);
+  assert.equal(interactiveScreen('tab', 2), term);
   await write('late old data', 1);
   assert.match(term.buffer.active.getLine(0).translateToString(true), /old session/);
   assert.equal(snapshot('tab', 1, 200), null);
   assert.equal(snapshot('tab', 2, 200), 'new session');
   screen.resize(16, 5);
   await write('\x1b[?1049h\x1b[Halternate', 2);
+  assert.equal(interactiveScreen('tab', 2), null);
   assert.equal(snapshot('tab', 2, 200), 'alternate');
   await write('\x1b[?1049l', 2);
+  assert.equal(interactiveScreen('tab', 2), term);
   assert.equal(snapshot('tab', 2, 200), 'new session');
   await write('third', 3);
   assert.equal(snapshot('tab', 3, 200), 'third');
@@ -48,6 +60,69 @@ test('only connected regular SSH tabs can be shared', () => {
   assert.ok(eligible(ssh));
   for (const patch of [{ status: 'connecting' }, { profile: { sftpOnly: true } }, { rdp: {} }, { stream: {} }, { container: {} }])
     assert.equal(eligible({ ...ssh, ...patch }), false);
+});
+
+test('agent output appears above the editable prompt without writing to SSH', async (t) => {
+  const term = new xterm.Terminal({ cols: 40, rows: 5, scrollback: 100, allowProposedApi: true });
+  const screen = registerScreen('agent', term, assert.fail, plain);
+  t.after(() => { screen.dispose(); term.dispose(); });
+  const input = [];
+  term.onData(s => input.push(s));
+  const write = (s) => new Promise(resolve => screen.write(s, 1, resolve));
+  const drain = () => new Promise(resolve => term.write('', resolve));
+  await write('hello\r\n$ abcd\x1b[2D');
+  screen.showAgentOutput(1, { command: 'status' });
+  screen.showAgentOutput(1, { result: { stdout: 'first\nsecond', stderr: 'error\n', exitCode: 7, truncated: true } });
+  await drain();
+  await drain();
+  assert.equal(snapshot('agent', 1, 100), 'hello\n[agent] $ status\nfirst\nsecond\nerror\n[output truncated]\n[exit 7]\n$ abcd');
+  assert.equal(term.buffer.active.cursorX, 4);
+  await write('X');
+  assert.match(snapshot('agent', 1, 100), /\$ abXd$/);
+  screen.showAgentOutput(1, { error: 'failed\x1b[6n\x1b[2J\x07' });
+  await drain();
+  assert.deepEqual(input, []);
+  assert.match(snapshot('agent', 1, 100), /hello[\s\S]*failed/);
+});
+
+test('agent transcript waits for full-screen programs and drops stale events', async (t) => {
+  const create = () => new xterm.Terminal({ cols: 40, rows: 6, scrollback: 100 });
+  const term = create();
+  const screen = registerScreen('tui', term, create, plain);
+  t.after(() => { screen.dispose(); term.dispose(); });
+  const write = (s, generation = 1) => new Promise(resolve => screen.write(s, generation, resolve));
+  const drain = () => new Promise(resolve => term.write('', resolve));
+  await write('$ ');
+  const entering = write('\x1b[?1049h\x1b[Hhtop');
+  screen.showAgentOutput(1, { command: 'uptime' });
+  await entering;
+  await drain();
+  assert.equal(snapshot('tui', 1, 100), 'htop');
+  await write('\x1b[?1049l');
+  await drain();
+  assert.equal(snapshot('tui', 1, 100), '[agent] $ uptime\n$ ');
+  await write('\x1b[?1049h');
+  screen.showAgentOutput(1, { command: 'stale' });
+  await write('\x1b[?1049l\r\nnew session', 2);
+  screen.showAgentOutput(1, { command: 'stale' });
+  await drain();
+  for (let i = 0; i < term.buffer.active.length; i++) assert.doesNotMatch(term.buffer.active.getLine(i).translateToString(true), /stale/);
+});
+
+test('agent output preserves a colored wrapped command and its cursor', async (t) => {
+  const term = new xterm.Terminal({ cols: 16, rows: 5, scrollback: 100 });
+  const screen = registerScreen('wrapped', term, assert.fail, plain);
+  t.after(() => { screen.dispose(); term.dispose(); });
+  await new Promise(resolve => screen.write('\x1b[1;32mdemo\x1b[0m$ echo 1234567890\x1b[3D', 1, resolve));
+  const x = term.buffer.active.cursorX;
+  screen.showAgentOutput(1, { command: 'pwd' });
+  await new Promise(resolve => term.write('', resolve));
+  const b = term.buffer.active;
+  assert.equal(b.cursorX, x);
+  assert.equal(snapshot('wrapped', 1, 100), '[agent] $ pwd\ndemo$ echo 1234567890');
+  const cell = b.getLine(b.baseY + b.cursorY - 1).getCell(0);
+  assert.ok(cell.isBold());
+  assert.equal(cell.getFgColor(), 2);
 });
 
 test('configuration references the client environment and history stays bounded', () => {
