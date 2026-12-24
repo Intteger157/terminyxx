@@ -75,7 +75,12 @@ func TestConcurrentAgentPanes(t *testing.T) {
 		}
 	}
 	open := func(tab, turn, token string) (*mcpbridge.Endpoint, error) {
-		return a.openAgentChat(ctx, tab, turn, sha256.Sum256([]byte(token)), mcpbridge.Permissions{Read: "ask"},
+		turnCtx, finish, err := a.beginAgentTurn(ctx, tab, tab, turn)
+		if err != nil {
+			return nil, err
+		}
+		t.Cleanup(finish)
+		return mcpbridge.Open(turnCtx, 0, sha256.Sum256([]byte(token)), mcpbridge.Permissions{Read: "ask"},
 			paneTerminal{}, a.terminalRequest(tab, 1, tab, "codex", emit))
 	}
 	type result struct{ tab, text string }
@@ -146,6 +151,31 @@ func TestConcurrentAgentPanes(t *testing.T) {
 	}
 }
 
+func TestStopAgentWhileOpening(t *testing.T) {
+	a := &App{ctx: t.Context()}
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	started := make(chan struct{})
+	done := make(chan error, 1)
+	go func() {
+		turn, finish, err := a.beginAgentTurn(ctx, "tab", "chat", "turn")
+		close(started)
+		if err == nil {
+			<-turn.Done()
+			err = turn.Err()
+			finish()
+		}
+		done <- err
+	}()
+	<-started
+	if err := a.StopAgentChat("turn"); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; !errors.Is(err, context.Canceled) || len(a.mcp.chats) != 0 {
+		t.Fatal("stop failed to cancel and release pending chat", err)
+	}
+}
+
 func TestMCPManualRotation(t *testing.T) {
 	a, _ := tokenFixture(t)
 	open := func() *mcpbridge.Endpoint {
@@ -197,11 +227,14 @@ func TestMCPManualRotation(t *testing.T) {
 func TestAgentPreferences(t *testing.T) {
 	a, _ := tokenFixture(t)
 	p, err := a.agentPreferences("first", "")
-	if err != nil || p.Provider != "" || p.Codex.Read != "ask" || p.Codex.Commands != "off" || p.Claude != p.Codex {
+	if err != nil || p.Mode != "local" || p.Provider != "" || p.Codex.Read != "ask" || p.Codex.Commands != "off" ||
+		p.Claude != p.Codex || p.RemoteCodex != p.Codex || p.RemoteClaude != p.Codex {
 		t.Fatal("unsafe defaults")
 	}
 	p.Provider = "claude"
+	p.Mode = "remote"
 	p.Claude = mcpbridge.Permissions{Read: "allow", Commands: "allow", ShowCommands: true}
+	p.RemoteClaude.Commands = "ask"
 	if err := a.saveAgentPreferences("first", "", p); err != nil {
 		t.Fatal(err)
 	}
@@ -211,9 +244,14 @@ func TestAgentPreferences(t *testing.T) {
 	if got, err := a.agentPreferences("first", ""); err != nil || got != p {
 		t.Fatal("lost agent preferences")
 	}
-	if got, err := a.agentPreferences("second", ""); err != nil || got.Claude != p.Codex || got.Provider != "" {
+	if got, err := a.agentPreferences("second", ""); err != nil || got.Mode != "local" || got.Claude != p.Codex || got.Provider != "" {
 		t.Fatal("cross-host permission leak")
 	}
+	p.Mode = "invalid"
+	if err := a.saveAgentPreferences("first", "", p); err == nil {
+		t.Fatal("invalid agent mode accepted")
+	}
+	p.Mode = "remote"
 	p.Codex.Commands = "invalid"
 	if err := a.saveAgentPreferences("first", "", p); err == nil {
 		t.Fatal("invalid permission accepted")
@@ -226,6 +264,55 @@ func TestAgentPreferences(t *testing.T) {
 	}
 }
 
+func TestLegacyAgentPreferencesStayLocal(t *testing.T) {
+	a, _ := tokenFixture(t)
+	raw := `{"hostId":"old","provider":"claude","codex":{"read":"ask","commands":"off"},"claude":{"read":"allow","commands":"allow"}}`
+	if err := a.data.SetSetting("agent.old", raw); err != nil {
+		t.Fatal(err)
+	}
+	p, err := a.agentPreferences("old", "")
+	if err != nil || p.Mode != "local" || p.Provider != "claude" || p.Claude.Commands != "allow" ||
+		p.RemoteClaude.Commands != "off" || p.RemoteClaude.Read != "ask" || p.RemoteCodex != p.RemoteClaude ||
+		p.CodexModel != "" || p.ClaudeModel != "" || p.RemoteCodexModel != "" || p.RemoteClaudeModel != "" {
+		t.Fatal("legacy permissions lost or applied to remote CLI")
+	}
+}
+
+func TestAgentModelPreferencesAfterRestart(t *testing.T) {
+	a, path := tokenFixture(t)
+	want, err := a.agentPreferences("first", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want.Provider, want.Mode = "claude", "remote"
+	want.CodexModel, want.RemoteCodexModel = "gpt-6.3-astra", "gpt-6.2-sol"
+	want.ClaudeModel, want.RemoteClaudeModel = "sonnet", "opus[1m]"
+	if err = a.saveAgentPreferences("first", "", want); err != nil {
+		t.Fatal(err)
+	}
+	bad := want
+	bad.CodexModel = "invalid model"
+	if err = a.saveAgentPreferences("first", "", bad); err == nil {
+		t.Fatal("invalid model accepted for an inactive provider")
+	}
+	if err = a.data.Close(); err != nil {
+		t.Fatal(err)
+	}
+	data, err := store.Open(path, store.NewMemorySecrets())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer data.Close()
+	reopened := &App{data: data}
+	if got, err := reopened.agentPreferences("first", ""); err != nil || got != want {
+		t.Fatal("lost model choices across restart", err)
+	}
+	other, err := reopened.agentPreferences("second", "")
+	if err != nil || other.CodexModel != "" || other.ClaudeModel != "" || other.RemoteCodexModel != "" || other.RemoteClaudeModel != "" {
+		t.Fatal("another host inherited model choices", err)
+	}
+}
+
 func TestDeleteSSHProfileAgentPreferences(t *testing.T) {
 	a, _ := tokenFixture(t)
 	for _, id := range []string{"a", "b"} {
@@ -234,9 +321,12 @@ func TestDeleteSSHProfileAgentPreferences(t *testing.T) {
 		}
 	}
 	p := AgentPreferences{
-		Provider: "claude",
-		Codex:    mcpbridge.Permissions{Read: "ask", Commands: "off"},
-		Claude:   mcpbridge.Permissions{Read: "allow", Commands: "allow", ShowCommands: true},
+		Mode:         "remote",
+		Provider:     "claude",
+		Codex:        mcpbridge.Permissions{Read: "ask", Commands: "off"},
+		Claude:       mcpbridge.Permissions{Read: "allow", Commands: "allow", ShowCommands: true},
+		RemoteCodex:  mcpbridge.Permissions{Read: "ask", Commands: "off"},
+		RemoteClaude: mcpbridge.Permissions{Read: "ask", Commands: "ask"},
 	}
 	owners := map[string]string{"old-key": "a", "new-key": "a", "second-profile": "b", "quick": ""}
 	for host, owner := range owners {

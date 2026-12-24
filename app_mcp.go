@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"strings"
 	"sync"
 	"time"
 
@@ -28,13 +29,21 @@ type mcpState struct {
 	mu       sync.Mutex
 	external *mcpbridge.Endpoint
 	status   MCPStatus
-	chats    map[string]agentTurn // keyed by turn ID
+	chats    map[string]agentTurn     // keyed by turn ID
+	sessions map[string]*agentSession // keyed by chat ID
 	pending  map[string]chan mcpAnswer
 }
 
+type agentSession struct {
+	tabID, provider, mode string
+	generation            uint64
+	process               *mcpbridge.Session
+	temporary             bool
+}
+
 type agentTurn struct {
-	tabID    string
-	endpoint *mcpbridge.Endpoint
+	tabID, chatID string
+	cancel        context.CancelFunc
 }
 
 type mcpAnswer struct {
@@ -48,8 +57,12 @@ func (a *App) stopMCPAccess() {
 	if a.mcp.external != nil {
 		a.mcp.external.Close()
 	}
+	for _, s := range a.mcp.sessions {
+		s.process.Close()
+	}
+	clear(a.mcp.sessions)
 	for _, chat := range a.mcp.chats {
-		chat.endpoint.Close()
+		chat.cancel()
 	}
 }
 
@@ -189,18 +202,49 @@ func (a *App) AgentProviders() ([]string, error) {
 	return mcpbridge.Providers(), nil
 }
 
-// AgentPreferences is local to this installation. A provider switch must
-// never give the new provider another provider's unattended access.
+func (a *App) RemoteAgentProviders(tabID, hostID string) ([]string, error) {
+	if err := a.guard(); err != nil {
+		return nil, err
+	}
+	t, err := a.connMgr.AgentTerminal(tabID)
+	if err != nil {
+		return nil, err
+	}
+	if hostID == "" || t.HostID() != hostID {
+		return nil, errors.New("SSH host changed. Reopen the agent panel")
+	}
+	ctx, cancel := context.WithTimeout(a.ctx, 10*time.Second)
+	defer cancel()
+	return mcpbridge.RemoteProviders(ctx, t)
+}
+
+// Keep models and grants separate for each provider and execution location. Existing
+// settings without a mode only grant access to local executables.
 type AgentPreferences struct {
-	HostID   string                `json:"hostId"`
-	Provider string                `json:"provider"`
-	Codex    mcpbridge.Permissions `json:"codex"`
-	Claude   mcpbridge.Permissions `json:"claude"`
+	HostID            string                `json:"hostId"`
+	Provider          string                `json:"provider"`
+	Mode              string                `json:"mode"`
+	Codex             mcpbridge.Permissions `json:"codex"`
+	Claude            mcpbridge.Permissions `json:"claude"`
+	RemoteCodex       mcpbridge.Permissions `json:"remoteCodex"`
+	RemoteClaude      mcpbridge.Permissions `json:"remoteClaude"`
+	CodexModel        string                `json:"codexModel"`
+	ClaudeModel       string                `json:"claudeModel"`
+	RemoteCodexModel  string                `json:"remoteCodexModel"`
+	RemoteClaudeModel string                `json:"remoteClaudeModel"`
+	LocalTemporary    bool                  `json:"localTemporary"`
+	RemoteTemporary   bool                  `json:"remoteTemporary"`
 }
 
 func (p AgentPreferences) validFor(hostID string) bool {
+	for _, id := range []string{p.CodexModel, p.ClaudeModel, p.RemoteCodexModel, p.RemoteClaudeModel} {
+		if id != "" && !mcpbridge.ValidModelID(id) {
+			return false
+		}
+	}
 	return hostID != "" && p.HostID == hostID && (p.Provider == "codex" || p.Provider == "claude") &&
-		p.Codex.Valid() && p.Claude.Valid()
+		(p.Mode == "local" || p.Mode == "remote") &&
+		p.Codex.Valid() && p.Claude.Valid() && p.RemoteCodex.Valid() && p.RemoteClaude.Valid()
 }
 
 func (a *App) GetAgentPreferences(tabID string) (AgentPreferences, error) {
@@ -216,7 +260,8 @@ func (a *App) GetAgentPreferences(tabID string) (AgentPreferences, error) {
 
 func (a *App) agentPreferences(hostID, profileID string) (AgentPreferences, error) {
 	defaults := mcpbridge.Permissions{Read: "ask", Commands: "off"}
-	fallback := AgentPreferences{HostID: hostID, Codex: defaults, Claude: defaults}
+	fallback := AgentPreferences{HostID: hostID, Mode: "local", Codex: defaults, Claude: defaults,
+		RemoteCodex: defaults, RemoteClaude: defaults}
 	if a.data == nil {
 		return fallback, nil
 	}
@@ -224,7 +269,7 @@ func (a *App) agentPreferences(hostID, profileID string) (AgentPreferences, erro
 	if err != nil || raw == "" {
 		return fallback, err
 	}
-	var p AgentPreferences
+	p := AgentPreferences{Mode: "local", RemoteCodex: defaults, RemoteClaude: defaults}
 	if json.Unmarshal([]byte(raw), &p) != nil || !p.validFor(hostID) {
 		return fallback, nil
 	}
@@ -256,68 +301,212 @@ func (a *App) saveAgentPreferences(hostID, profileID string, p AgentPreferences)
 	return a.data.SetAgentSetting(profileID, hostID, string(raw))
 }
 
-func (a *App) AgentChat(tabID, turnID, provider, prompt string, p mcpbridge.Permissions, hostID string) (string, error) {
+type AgentRequest struct {
+	TabID       string                `json:"tabId"`
+	HostID      string                `json:"hostId"`
+	ChatID      string                `json:"chatId"`
+	TurnID      string                `json:"turnId"`
+	Provider    string                `json:"provider"`
+	Mode        string                `json:"mode"`
+	Text        string                `json:"text"`
+	Model       string                `json:"model"`
+	Permissions mcpbridge.Permissions `json:"permissions"`
+	Temporary   bool                  `json:"temporary"`
+	Continue    bool                  `json:"continue"`
+}
+
+// ListAgentModels probes the selected CLI without opening a thread or
+// granting access to the terminal. Keep results bound to the same SSH host.
+func (a *App) ListAgentModels(tabID, hostID, provider, mode string) ([]mcpbridge.ModelChoice, error) {
 	if err := a.guard(); err != nil {
-		return "", err
-	}
-	if turnID == "" || len(turnID) > 100 || len(prompt) == 0 || len(prompt) > 64<<10 || (provider != "codex" && provider != "claude") {
-		return "", errors.New("invalid agent request")
+		return nil, err
 	}
 	t, err := a.connMgr.AgentTerminal(tabID)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
-	if hostID == "" || t.HostID() != hostID {
-		return "", errors.New("SSH host changed. Reopen the agent panel")
+	if hostID == "" || t.HostID() != hostID || (mode != "local" && mode != "remote") {
+		return nil, errors.New("invalid agent location or SSH host changed")
 	}
-	ctx, cancel := context.WithTimeout(a.ctx, 5*time.Minute)
+	var remote mcpbridge.RemoteProcess
+	if mode == "remote" {
+		remote = t
+	}
+	ctx, cancel := context.WithTimeout(a.ctx, 12*time.Second)
 	defer cancel()
-	token := rand.Text() + rand.Text()
-	e, err := a.openAgentChat(ctx, tabID, turnID, sha256.Sum256([]byte(token)), p, t, a.mcpRequest(tabID, t.Generation(), t.Target(), provider))
-	if err != nil {
-		return "", err
-	}
-	defer func() {
-		e.Close()
-		a.mcp.mu.Lock()
-		delete(a.mcp.chats, turnID)
-		a.mcp.mu.Unlock()
+	go func() {
+		select {
+		case <-t.Done():
+			cancel()
+		case <-ctx.Done():
+		}
 	}()
-	reply, err := mcpbridge.Chat(e.Context, provider, e.URL, token, prompt)
+	models, err := mcpbridge.ListModels(ctx, provider, remote)
 	if err != nil {
-		return "", err
+		return nil, errors.New("cannot list models. Check the CLI version and sign-in")
 	}
 	if err = a.guard(); err != nil {
-		return "", err
+		return nil, err
 	}
 	if err = t.Check(); err != nil {
-		return "", err
+		return nil, err
 	}
-	return t.MaskAgentText(reply), nil
+	return models, nil
 }
 
-// Each SSH pane can run one turn. Its private endpoint stays pinned to the
-// original terminal even when the user focuses another pane.
-func (a *App) openAgentChat(ctx context.Context, tabID, turnID string, digest [32]byte, p mcpbridge.Permissions, t mcpbridge.Terminal, request mcpbridge.Request) (*mcpbridge.Endpoint, error) {
+func (a *App) AgentChat(r AgentRequest) (mcpbridge.Reply, error) {
+	var zero mcpbridge.Reply
+	if err := a.guard(); err != nil {
+		return zero, err
+	}
+	if r.TurnID == "" || len(r.TurnID) > 100 || !mcpbridge.ValidID(r.ChatID) || strings.TrimSpace(r.Text) == "" || len(r.Text) > 64<<10 ||
+		(r.Provider != "codex" && r.Provider != "claude") || (r.Mode != "local" && r.Mode != "remote") || !r.Permissions.Valid() ||
+		(r.Model != "" && !mcpbridge.ValidModelID(r.Model)) || (strings.HasPrefix(strings.TrimSpace(r.Text), "/") && r.Text != "/compact") {
+		return zero, errors.New("invalid agent request")
+	}
+	t, err := a.connMgr.AgentTerminal(r.TabID)
+	if err != nil {
+		return zero, err
+	}
+	if r.HostID == "" || t.HostID() != r.HostID {
+		return zero, errors.New("SSH host changed. Reopen the agent panel")
+	}
+	ctx, finish, err := a.beginAgentTurn(a.ctx, r.TabID, r.ChatID, r.TurnID)
+	if err != nil {
+		return zero, err
+	}
+	defer finish()
+	a.mcp.mu.Lock()
+	prompt := r.Text
+	session := a.mcp.sessions[r.ChatID]
+	a.mcp.mu.Unlock()
+	if session != nil {
+		if session.tabID != r.TabID || session.generation != t.Generation() || session.provider != r.Provider || session.mode != r.Mode || session.temporary != r.Temporary {
+			return zero, errors.New("chat belongs to another SSH session or agent")
+		}
+	} else {
+		if !r.Continue && r.Text == "/compact" {
+			return zero, errors.New("start a chat before compacting")
+		}
+		var resume string
+		resume, prompt, err = a.restoreAgentChat(r)
+		if err != nil {
+			return zero, err
+		}
+		request := a.mcpRequest(r.TabID, t.Generation(), t.Target(), r.Provider+" ("+r.Mode+")")
+		var process *mcpbridge.Session
+		if r.Mode == "remote" && !r.Temporary {
+			process, err = mcpbridge.StartRemoteSession(a.ctx, ctx, r.Provider, t, request, t, resume)
+		} else {
+			var remote mcpbridge.RemoteProcess
+			if r.Mode == "remote" {
+				remote = t
+			}
+			process, err = mcpbridge.StartSession(a.ctx, ctx, r.Provider, t, request, remote)
+		}
+		if err != nil {
+			return zero, err
+		}
+		session = &agentSession{r.TabID, r.Provider, r.Mode, t.Generation(), process, r.Temporary}
+		a.mcp.mu.Lock()
+		if ctx.Err() != nil || a.guard() != nil || t.Check() != nil {
+			a.mcp.mu.Unlock()
+			process.Close()
+			return zero, errors.New("agent request canceled")
+		}
+		if a.mcp.sessions == nil {
+			a.mcp.sessions = make(map[string]*agentSession)
+		}
+		a.mcp.sessions[r.ChatID] = session
+		a.mcp.mu.Unlock()
+		go func() {
+			<-process.Done()
+			a.mcp.mu.Lock()
+			defer a.mcp.mu.Unlock()
+			if a.mcp.sessions[r.ChatID] == session {
+				delete(a.mcp.sessions, r.ChatID)
+			}
+		}()
+	}
+	reply, err := session.process.Turn(ctx, prompt, r.Model, r.Permissions)
+	// Both CLIs can retain a submitted question after an interrupt. Keep it
+	// visible in the transcript when the process has drained the interrupted turn.
+	if errors.Is(err, context.Canceled) && a.guard() == nil && t.Check() == nil {
+		select {
+		case <-session.process.Done():
+			return zero, err
+		default:
+			reply = mcpbridge.Reply{Stopped: true}
+			a.saveAgentTurn(t, r, session.process.RemoteID(), &reply)
+			return reply, nil
+		}
+	}
+	if err != nil {
+		return zero, err
+	}
+	if err = a.guard(); err != nil {
+		return zero, err
+	}
+	if err = t.Check(); err != nil {
+		return zero, err
+	}
+	if err = ctx.Err(); err != nil {
+		return zero, err
+	}
+	reply.Text = t.MaskAgentText(reply.Text)
+	reply.Model = t.MaskAgentText(reply.Model)
+	a.saveAgentTurn(t, r, session.process.RemoteID(), &reply)
+	if err = a.guard(); err != nil {
+		return zero, err
+	}
+	if err = t.Check(); err != nil {
+		return zero, err
+	}
+	return reply, nil
+}
+
+// Reserve before launching the CLI. Idle conversations retain their own
+// context, but only one turn per pane can interact with the live terminal.
+func (a *App) beginAgentTurn(parent context.Context, tabID, chatID, turnID string) (context.Context, func(), error) {
 	a.mcp.mu.Lock()
 	defer a.mcp.mu.Unlock()
 	if err := a.guard(); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	for id, chat := range a.mcp.chats {
-		if id == turnID || chat.tabID == tabID {
-			return nil, errors.New("another chat is running in this terminal")
+		if id == turnID || chat.tabID == tabID || chat.chatID == chatID {
+			return nil, nil, errors.New("another chat is running in this terminal")
 		}
 	}
-	e, err := mcpbridge.Open(ctx, 0, digest, p, t, request)
-	if err != nil {
-		return nil, err
-	}
+	ctx, cancel := context.WithTimeout(parent, 5*time.Minute)
 	if a.mcp.chats == nil {
 		a.mcp.chats = make(map[string]agentTurn)
 	}
-	a.mcp.chats[turnID] = agentTurn{tabID, e}
-	return e, nil
+	a.mcp.chats[turnID] = agentTurn{tabID, chatID, cancel}
+	return ctx, func() {
+		cancel()
+		a.mcp.mu.Lock()
+		delete(a.mcp.chats, turnID)
+		a.mcp.mu.Unlock()
+	}, nil
+}
+
+func (a *App) CloseAgentChat(tabID, chatID string) error {
+	if err := a.guard(); err != nil {
+		return err
+	}
+	a.mcp.mu.Lock()
+	defer a.mcp.mu.Unlock()
+	for _, turn := range a.mcp.chats {
+		if turn.tabID == tabID && turn.chatID == chatID {
+			turn.cancel()
+		}
+	}
+	if session := a.mcp.sessions[chatID]; session != nil && session.tabID == tabID {
+		delete(a.mcp.sessions, chatID)
+		session.process.Close()
+	}
+	return nil
 }
 
 func (a *App) StopAgentChat(turnID string) error {
@@ -327,7 +516,7 @@ func (a *App) StopAgentChat(turnID string) error {
 	a.mcp.mu.Lock()
 	defer a.mcp.mu.Unlock()
 	if chat, ok := a.mcp.chats[turnID]; ok {
-		chat.endpoint.Close()
+		chat.cancel()
 	}
 	return nil
 }
