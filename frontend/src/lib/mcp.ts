@@ -184,16 +184,57 @@ tool_timeout_sec = 95`;
   } } }, null, 2);
 }
 
-export type Message = { role: 'user' | 'assistant'; text: string };
+export type Message = { role: 'user' | 'assistant' | 'notice'; text: string };
+export type AgentComposer = { draft: string; queue: string[]; paused: boolean };
 
-// Each invocation is ephemeral. Keep recent context within the bridge limit.
-export function chatPrompt(history: Message[], text: string) {
-  const encoder = new TextEncoder();
-  let prompt = 'User: ' + text;
-  for (const msg of history.slice(-12).reverse()) {
-    const next = (msg.role === 'user' ? 'User: ' : 'Assistant: ') + msg.text + '\n\n' + prompt;
-    if (encoder.encode(next).length > 65536) break;
-    prompt = next;
+export function enqueueMessage(c: AgentComposer, text: string, busy: boolean): AgentComposer {
+  return { draft: '', queue: [...c.queue, text], paused: c.paused && (busy || c.queue.length > 0) };
+}
+
+// Preserve input typed while the CLI was working. Never retry a failed turn
+// automatically, since it may already have executed a command.
+export function recoverMessage(c: AgentComposer, text: string): AgentComposer {
+  if (!c.draft && !c.queue.length) return { draft: text, queue: [], paused: false };
+  return { draft: c.draft, queue: [text, ...c.queue], paused: true };
+}
+
+export type ContextUsage = { used: number; limit: number };
+export function contextUsage({ used, limit }: ContextUsage) {
+  if (!Number.isSafeInteger(limit) || limit <= 0 || !Number.isSafeInteger(used) || used < 0) return null;
+  const percent = Math.min(100, Math.round(1000 * used / limit) / 10);
+  return { percent, label: `${used.toLocaleString('en-US')} / ${limit.toLocaleString('en-US')} tokens` };
+}
+
+export const agentCommands = [
+  ['/status', 'Show agent, model and permissions'],
+  ['/context', 'Show context usage'],
+  ['/compact', 'Summarize earlier messages'],
+  ['/model', 'Choose a model'],
+  ['/history', 'Switch or delete chats'],
+  ['/new', 'Start a new chat'],
+  ['/clear', 'Delete this chat and start over'],
+  ['/help', 'Show available commands'],
+] as const;
+
+export function filterModels<T extends { id: string; name: string }>(models: T[], query: string): T[] {
+  const normalize = (s: string) => s.toLowerCase().replace(/[\s._-]+/g, '');
+  const parts = query.trim().split(/\s+/).map(normalize);
+  const matches = models.filter((m) => {
+    const value = normalize(m.name + ' ' + m.id);
+    return parts.every((part) => value.includes(part));
+  });
+  const exact = matches.find((m) => m.id.toLowerCase() === query.trim().toLowerCase());
+  return exact ? [exact, ...matches.filter((m) => m !== exact)] : matches;
+}
+
+export function parseAgentCommand(text: string) {
+  const match = /^\/(\S+)(?:\s+([\s\S]*))?$/.exec(text.trim());
+  if (!match) return null;
+  const name = '/' + match[1].toLowerCase();
+  const arg = match[2]?.trim() ?? '';
+  if (!agentCommands.some(([cmd]) => cmd === name)) return { error: 'Unknown command. Type /help for available commands.' };
+  if (arg && (name !== '/model' || !/^[a-zA-Z0-9][a-zA-Z0-9._:/-]{0,127}(\[1m\])?$/.test(arg))) {
+    return { error: name === '/model' ? 'Use /model <id>.' : `${name} takes no arguments.` };
   }
-  return prompt;
+  return { name, arg };
 }

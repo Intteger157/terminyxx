@@ -50,7 +50,7 @@ export function MCPApproval({ activeTabId }: { activeTabId: string | null }) {
         return AnswerMCP(r.id, false, '');
       }
       term.scrollToBottom();
-      if (r.tabId === active.current && (r.source === 'codex' || r.source === 'claude')) term.focus();
+      if (r.tabId === active.current && r.source !== 'External MCP client') term.focus();
     }
     return AnswerMCP(r.id, allow, allow ? text : '');
   };

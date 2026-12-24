@@ -609,8 +609,17 @@ export namespace main {
 	export class AgentPreferences {
 	    hostId: string;
 	    provider: string;
+	    mode: string;
 	    codex: mcpbridge.Permissions;
 	    claude: mcpbridge.Permissions;
+	    remoteCodex: mcpbridge.Permissions;
+	    remoteClaude: mcpbridge.Permissions;
+	    codexModel: string;
+	    claudeModel: string;
+	    remoteCodexModel: string;
+	    remoteClaudeModel: string;
+	    localTemporary: boolean;
+	    remoteTemporary: boolean;
 	
 	    static createFrom(source: any = {}) {
 	        return new AgentPreferences(source);
@@ -620,8 +629,67 @@ export namespace main {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.hostId = source["hostId"];
 	        this.provider = source["provider"];
+	        this.mode = source["mode"];
 	        this.codex = this.convertValues(source["codex"], mcpbridge.Permissions);
 	        this.claude = this.convertValues(source["claude"], mcpbridge.Permissions);
+	        this.remoteCodex = this.convertValues(source["remoteCodex"], mcpbridge.Permissions);
+	        this.remoteClaude = this.convertValues(source["remoteClaude"], mcpbridge.Permissions);
+	        this.codexModel = source["codexModel"];
+	        this.claudeModel = source["claudeModel"];
+	        this.remoteCodexModel = source["remoteCodexModel"];
+	        this.remoteClaudeModel = source["remoteClaudeModel"];
+	        this.localTemporary = source["localTemporary"];
+	        this.remoteTemporary = source["remoteTemporary"];
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	export class AgentRequest {
+	    tabId: string;
+	    hostId: string;
+	    chatId: string;
+	    turnId: string;
+	    provider: string;
+	    mode: string;
+	    text: string;
+	    model: string;
+	    permissions: mcpbridge.Permissions;
+	    temporary: boolean;
+	    continue: boolean;
+	
+	    static createFrom(source: any = {}) {
+	        return new AgentRequest(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.tabId = source["tabId"];
+	        this.hostId = source["hostId"];
+	        this.chatId = source["chatId"];
+	        this.turnId = source["turnId"];
+	        this.provider = source["provider"];
+	        this.mode = source["mode"];
+	        this.text = source["text"];
+	        this.model = source["model"];
+	        this.permissions = this.convertValues(source["permissions"], mcpbridge.Permissions);
+	        this.temporary = source["temporary"];
+	        this.continue = source["continue"];
 	    }
 	
 		convertValues(a: any, classs: any, asMap: boolean = false): any {
@@ -777,6 +845,22 @@ export namespace main {
 
 export namespace mcpbridge {
 	
+	export class ModelChoice {
+	    id: string;
+	    name: string;
+	    isDefault: boolean;
+	
+	    static createFrom(source: any = {}) {
+	        return new ModelChoice(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.id = source["id"];
+	        this.name = source["name"];
+	        this.isDefault = source["isDefault"];
+	    }
+	}
 	export class Permissions {
 	    read: string;
 	    commands: string;
@@ -791,6 +875,28 @@ export namespace mcpbridge {
 	        this.read = source["read"];
 	        this.commands = source["commands"];
 	        this.showCommands = source["showCommands"];
+	    }
+	}
+	export class Reply {
+	    text: string;
+	    model: string;
+	    used: number;
+	    limit: number;
+	    historyWarning: string;
+	    stopped: boolean;
+	
+	    static createFrom(source: any = {}) {
+	        return new Reply(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.text = source["text"];
+	        this.model = source["model"];
+	        this.used = source["used"];
+	        this.limit = source["limit"];
+	        this.historyWarning = source["historyWarning"];
+	        this.stopped = source["stopped"];
 	    }
 	}
 
@@ -1176,6 +1282,38 @@ export namespace sshkeys {
 
 export namespace store {
 	
+	export class Chat {
+	    id: string;
+	    provider: string;
+	    mode: string;
+	    updated: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new Chat(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.id = source["id"];
+	        this.provider = source["provider"];
+	        this.mode = source["mode"];
+	        this.updated = source["updated"];
+	    }
+	}
+	export class ChatMessage {
+	    role: string;
+	    text: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new ChatMessage(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.role = source["role"];
+	        this.text = source["text"];
+	    }
+	}
 	export class Folder {
 	    id: string;
 	    name: string;

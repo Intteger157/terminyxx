@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import xterm from '@xterm/xterm';
-import { chatPrompt, clientConfig, defaultAccess, eligible, hasTools, interactiveScreen, registerScreen, snapshot } from '../src/lib/mcp.ts';
+import { filterModels, enqueueMessage, recoverMessage, contextUsage, parseAgentCommand, clientConfig, defaultAccess, eligible, hasTools, interactiveScreen, registerScreen, snapshot } from '../src/lib/mcp.ts';
 
 const plain = { reset() {}, process: text => text };
 
@@ -125,12 +125,53 @@ test('agent output preserves a colored wrapped command and its cursor', async (t
   assert.equal(cell.getFgColor(), 2);
 });
 
-test('configuration references the client environment and history stays bounded', () => {
+test('configuration references the client environment', () => {
   const url = 'http://127.0.0.1:47727/mcp';
   assert.match(clientConfig('codex', url), /bearer_token_env_var = "TERMINYXX_MCP_TOKEN"/);
   const c = JSON.parse(clientConfig('claude', url)).mcpServers.terminyxx;
   assert.equal(c.url, url);
   assert.equal(c.headers.Authorization, 'Bearer ${TERMINYXX_MCP_TOKEN}');
-  const prompt = chatPrompt([{ role: 'user', text: '界'.repeat(24000) }, { role: 'assistant', text: 'recent' }], 'next');
-  assert.equal(prompt, 'Assistant: recent\n\nUser: next');
+});
+
+test('context uses the current window and commands stay out of user prompts', () => {
+  assert.deepEqual(contextUsage({ used: 1250, limit: 10000 }), { percent: 12.5, label: '1,250 / 10,000 tokens' });
+  assert.equal(contextUsage({ used: 420, limit: 0 }), null);
+  assert.equal(contextUsage({ used: -1, limit: 100 }), null);
+  assert.deepEqual(parseAgentCommand(' /compact '), { name: '/compact', arg: '' });
+  assert.deepEqual(parseAgentCommand('/model example-v1'), { name: '/model', arg: 'example-v1' });
+  assert.ok(parseAgentCommand('/model bad;value').error);
+  assert.ok(parseAgentCommand('/unknown').error);
+  assert.equal(parseAgentCommand('Read /etc/hosts'), null);
+});
+
+test('follow-ups retain order, and a stopped queue stays paused until resumed', () => {
+  const first = enqueueMessage({ draft: 'next', queue: [], paused: false }, 'next', true);
+  assert.deepEqual(first, { draft: '', queue: ['next'], paused: false });
+  const second = enqueueMessage({ ...first, draft: 'last' }, 'last', true);
+  assert.deepEqual(second.queue, ['next', 'last']);
+  const paused = enqueueMessage({ ...second, paused: true }, 'after stop', false);
+  assert.equal(paused.paused, true);
+  assert.deepEqual(paused.queue, ['next', 'last', 'after stop']);
+  assert.equal(enqueueMessage({ draft: '', queue: [], paused: true }, 'fresh', false).paused, false);
+});
+
+test('failed turns never overwrite a new draft or automatically retry ahead of queued work', () => {
+  const draft = { draft: 'in progress', queue: ['next'], paused: false };
+  assert.deepEqual(recoverMessage(draft, 'failed'), { draft: 'in progress', queue: ['failed', 'next'], paused: true });
+  assert.deepEqual(recoverMessage({ ...draft, queue: [] }, 'failed'), { draft: 'in progress', queue: ['failed'], paused: true });
+  assert.deepEqual(recoverMessage({ ...draft, draft: '', queue: [] }, 'failed'), { draft: 'failed', queue: [], paused: false });
+});
+
+test('model picker searches CLI names and IDs, prefers exact IDs and accepts context aliases', () => {
+  const models = [
+    { id: 'gpt-6.3-astra', name: 'GPT-6.3-Astra' },
+    { id: 'gpt-6.2-sol', name: 'GPT-6.2 Sol' },
+    { id: 'sol', name: 'Sol' },
+  ];
+  assert.deepEqual(filterModels(models, 'GPT 6.3 astra'), [models[0]]);
+  assert.deepEqual(filterModels(models, 'sol'), [models[2], models[1]]);
+  assert.deepEqual(filterModels(models, 'unlisted'), []);
+  assert.deepEqual(filterModels(models, ''), models);
+  assert.deepEqual(parseAgentCommand('/model sonnet[1m]'), { name: '/model', arg: 'sonnet[1m]' });
+  assert.ok(parseAgentCommand('/model x[bad]').error);
 });
