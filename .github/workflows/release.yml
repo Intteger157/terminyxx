@@ -301,12 +301,18 @@ jobs:
         with:
           subject-path: dist/*
 
-      - name: Publish release
+      - name: Publish new release
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           VERSION: ${{ needs.version.outputs.version }}
         run: |
+          # A rebuilt tag can already have a published release. Keep its downloads
+          # available until the attested replacements have been verified.
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            echo "::notice::Release already exists. Replace its assets manually after verifying the rebuild."
+            exit 0
+          fi
           base="https://github.com/$GITHUB_REPOSITORY/releases/download/$GITHUB_REF_NAME"
           cat > notes.md <<EOF
           # Terminyxx $VERSION
