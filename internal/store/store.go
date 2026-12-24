@@ -109,6 +109,7 @@ type Store struct {
 	secrets Secrets
 	// Serializes profile writes with sync conflict checks and password migration.
 	profileMu            sync.Mutex
+	chatKeyMu            sync.Mutex
 	legacyPasswordIssue  string
 	legacyCleanupPending bool
 }
@@ -331,6 +332,31 @@ CREATE TRIGGER delete_ssh_agent_settings AFTER DELETE ON ssh_profiles
 BEGIN
     DELETE FROM settings WHERE ssh_profile_id = OLD.id AND OLD.id <> '';
 END;`,
+	// v14: host-bound references and encrypted local chat turns.
+	`
+CREATE TABLE agent_chats (
+    id TEXT PRIMARY KEY,
+    host_id TEXT NOT NULL,
+    profile_id TEXT NOT NULL,
+    provider TEXT NOT NULL,
+    remote_id TEXT NOT NULL,
+    updated INTEGER NOT NULL
+);
+CREATE INDEX agent_chats_by_host ON agent_chats(host_id, updated DESC);
+CREATE TABLE agent_turns (
+    id INTEGER PRIMARY KEY,
+    chat_id TEXT NOT NULL,
+    ciphertext BLOB NOT NULL
+);
+CREATE INDEX agent_turns_by_chat ON agent_turns(chat_id, id);
+CREATE TRIGGER delete_ssh_chats AFTER DELETE ON ssh_profiles
+BEGIN
+    DELETE FROM agent_chats WHERE profile_id = OLD.id AND OLD.id <> '';
+END;
+CREATE TRIGGER delete_chat_turns AFTER DELETE ON agent_chats
+BEGIN
+    DELETE FROM agent_turns WHERE chat_id = OLD.id;
+END;`,
 }
 
 func (s *Store) migrate() error {
@@ -445,6 +471,7 @@ func (s *Store) SecretKeys() ([]string, error) {
 		{`SELECT id FROM identities`, "ident:"},
 		{`SELECT id FROM ssh_profiles WHERE proxy != ''`, "proxy:"},
 		{`SELECT id FROM inventories`, "inv:"},
+		{`SELECT value FROM settings WHERE key='chat.key_id'`, "chat:"},
 	} {
 		rows, err := s.db.Query(q.sql)
 		if err != nil {
