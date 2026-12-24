@@ -167,36 +167,6 @@ go test ./...
 
 Set `TERMINYXX_DATA_DIR=<dir>` to keep the database and `known_hosts` somewhere else while experimenting.
 
-## Project layout
-
-```
-app.go, app_security.go   Wails-bound API exposed to the UI
-internal/connection       SSH, jump hosts, tunnels, PTY, SFTP, Telnet/serial, host keys, auth
-internal/mcpbridge        Local MCP server and agent CLI integration
-internal/recording        Session recordings (asciicast v2), playback data, search
-internal/syncfile         Encrypted sync file format
-internal/store            SQLite storage, migrations, OS keychain secrets
-internal/importers        Import from other SSH clients
-internal/security         App lock, biometrics, masking, policy
-internal/capture          Screen-capture protection and detection
-internal/rdp              Native RDP launchers
-internal/rdpgw            Loopback gateway for built-in Remote Desktop and terminal output
-frontend/                 React 19 + TypeScript + Tailwind UI
-```
-
-See [CLAUDE.md](CLAUDE.md) for a deeper architecture guide.
-
-## Releasing
-
-Bump `info.productVersion` in `wails.json`, then push a tag:
-
-```bash
-git tag v0.2.0 && git push origin v0.2.0
-```
-
-The release workflow builds Windows and macOS (each x64 and ARM64), packages the installer with
-Inno Setup and publishes everything with checksums. A tag with a suffix (`v0.2.0-rc1`) becomes a prerelease.
-
 ## License
 
 [MIT](LICENSE) © Intteger157
